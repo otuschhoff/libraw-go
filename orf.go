@@ -596,19 +596,18 @@ func scalar(e tiff.Entry, types ...tiff.Type) (uint64, error) {
 	return 0, badEntry(e, "unexpected scalar type")
 }
 
-func numbers(e tiff.Entry, typ tiff.Type, count uint32) ([]uint64, error) {
-	if e.Type != typ || e.Count != count {
-		return nil, badEntry(e, "unexpected numeric array type/count")
+func numbers(e tiff.Entry, typ tiff.Type, dst []uint64) error {
+	if e.Type != typ || uint64(e.Count) != uint64(len(dst)) {
+		return badEntry(e, "unexpected numeric array type/count")
 	}
-	values := make([]uint64, count)
-	for i := range count {
+	for i := range e.Count {
 		value, err := e.Uint(i)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		values[i] = value
+		dst[i] = value
 	}
-	return values, nil
+	return nil
 }
 
 func (p *parser) diagnostic(code, message, source string) error {

@@ -432,32 +432,35 @@ func extract(src source, destination string) (err error) {
 		path := filepath.Join(destination, name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil {
+			if err := os.MkdirAll(path, 0o750); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			total += header.Size
 			if header.Size < 0 || total > 256<<20 {
 				return errors.New("archive exceeds extraction budget")
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 				return err
 			}
-			mode := os.FileMode(0o644)
+			mode := os.FileMode(0o600)
 			if header.Mode&0o111 != 0 {
-				mode = 0o755
+				mode = 0o750
 			}
 			out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, reader)
+			written, copyErr := io.Copy(out, io.LimitReader(reader, header.Size+1))
 			closeErr := out.Close()
 			if copyErr != nil {
 				return copyErr
 			}
 			if closeErr != nil {
 				return closeErr
+			}
+			if written != header.Size {
+				return fmt.Errorf("archive entry size mismatch for %s: wrote %d, header %d", name, written, header.Size)
 			}
 		default:
 			return fmt.Errorf("unsupported archive entry type %d: %s", header.Typeflag, header.Name)

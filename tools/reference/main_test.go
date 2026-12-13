@@ -343,14 +343,15 @@ func TestArchiveExtraction(t *testing.T) {
 			gz := gzip.NewWriter(file)
 			writer := tar.NewWriter(gz)
 			header := &tar.Header{Name: test.path, Mode: 0o644, Typeflag: test.typ}
-			if test.typ == tar.TypeReg {
+			switch test.typ {
+			case tar.TypeReg:
 				header.Size = 3
-			} else if test.typ == tar.TypeXGlobalHeader {
+			case tar.TypeXGlobalHeader:
 				header = &tar.Header{
 					Typeflag:   tar.TypeXGlobalHeader,
 					PAXRecords: map[string]string{"comment": "pinned source archive"},
 				}
-			} else {
+			default:
 				header.Linkname = "/outside"
 			}
 			if err := writer.WriteHeader(header); err != nil {

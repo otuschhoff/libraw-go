@@ -3,6 +3,25 @@
 Notable changes are recorded here. Go module releases use `v`-prefixed
 semantic version tags. Before v1.0.0, the public API may change.
 
+## [0.2.3] - 2026-12-14
+
+Stack-backed MakerNote tag parsing and reference-tool archive extraction
+hardening. No public API changes.
+
+### Changed
+
+- Updated internal MakerNote numeric array decoding (`numbers`) to populate
+  caller-owned stack arrays and `cameraSettingsDriveMode` to format with
+  `strings.Builder` + `strconv.AppendUint`, further reducing `Open` heap
+  allocations to 144–197 allocs/op on reference fixtures.
+
+### Fixed
+
+- Bounded `tools/reference` tar extraction with `io.LimitReader` and exact
+  entry-size verification, tightened extracted directory/file permissions to
+  `0750`/`0600`, removed deprecated `tar.TypeRegA`, and cleaned up test switch
+  control flow.
+
 ## [0.2.2] - 2026-12-13
 
 Parser allocation reduction, named TIFF/Olympus constants, checked conversion
@@ -170,6 +189,7 @@ See the [E-M5 contract](docs/em5.md), [rendering contract](docs/rendering.md)
 and [historical readiness report](docs/release-readiness.md) for exact scope,
 recorded validation and remaining limitations.
 
+[0.2.3]: https://github.com/otuschhoff/libraw-go/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/otuschhoff/libraw-go/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/otuschhoff/libraw-go/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/otuschhoff/libraw-go/compare/v0.1.0...v0.2.0

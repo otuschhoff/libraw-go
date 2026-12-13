@@ -88,8 +88,8 @@ func (p *parser) parseMakerRoot(entry tiff.Entry, start, base, depth int64) (dir
 		return directory{}, err
 	}
 	if e, ok := root.entries[tagOlympusSpecialMode]; ok {
-		values, err := numbers(e, tiff.Long, 3)
-		if err != nil {
+		var values [3]uint64
+		if err := numbers(e, tiff.Long, values[:]); err != nil {
 			return directory{}, err
 		}
 		p.mode = fmt.Sprintf("SpecialMode=%d %d %d", values[0], values[1], values[2])
@@ -187,11 +187,10 @@ func makerSelector(parent uint16) func(uint16) bool {
 }
 
 func (p *parser) blackEntry(e tiff.Entry) error {
-	values, err := numbers(e, tiff.Short, 4)
-	if err != nil {
+	var value [4]uint64
+	if err := numbers(e, tiff.Short, value[:]); err != nil {
 		return err
 	}
-	value := [4]uint64{values[0], values[1], values[2], values[3]}
 	if p.hasBlack && value != p.black {
 		return badEntry(e, "conflicting Olympus black levels")
 	}
@@ -200,8 +199,8 @@ func (p *parser) blackEntry(e tiff.Entry) error {
 }
 
 func (p *parser) bitsEntry(e tiff.Entry) error {
-	values, err := numbers(e, tiff.Short, 2)
-	if err != nil {
+	var values [2]uint64
+	if err := numbers(e, tiff.Short, values[:]); err != nil {
 		return err
 	}
 	if values[0] == 0 || values[1] != 0 {
@@ -264,15 +263,22 @@ func (p *parser) cameraSettingsDriveMode(d directory) error {
 	if e.Type != tiff.Short || (e.Count != 2 && e.Count != 3) {
 		return badEntry(e, "unevidenced DriveMode encoding")
 	}
-	values, err := numbers(e, tiff.Short, e.Count)
-	if err != nil {
+	var values [3]uint64
+	if err := numbers(e, tiff.Short, values[:e.Count]); err != nil {
 		return err
 	}
-	parts := make([]string, len(values))
-	for i, value := range values {
-		parts[i] = strconv.FormatUint(value, 10)
+	var b strings.Builder
+	b.Grow(len(p.mode) + len(";DriveMode=") + int(e.Count)*6)
+	b.WriteString(p.mode)
+	b.WriteString(";DriveMode=")
+	var scratch [20]byte
+	for i := range e.Count {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.Write(strconv.AppendUint(scratch[:0], values[i], 10))
 	}
-	p.mode += ";DriveMode=" + strings.Join(parts, " ")
+	p.mode = b.String()
 	return nil
 }
 
@@ -303,8 +309,8 @@ func (p *parser) imageProcessingWB(d directory) error {
 	if isEM5 && e.Count == 4 {
 		count = 4
 	}
-	values, err := numbers(e, tiff.Short, count)
-	if err != nil {
+	var values [4]uint64
+	if err := numbers(e, tiff.Short, values[:count]); err != nil {
 		return err
 	}
 	if count == 4 && (values[2] != 256 || values[3] != 256) {
@@ -334,8 +340,8 @@ func cropComponent(e tiff.Entry, pairedShort bool) (uint64, error) {
 	if !pairedShort {
 		return scalar(e, tiff.Long)
 	}
-	values, err := numbers(e, tiff.Short, 2)
-	if err != nil {
+	var values [2]uint64
+	if err := numbers(e, tiff.Short, values[:]); err != nil {
 		return 0, err
 	}
 	if values[1] != 0 {
