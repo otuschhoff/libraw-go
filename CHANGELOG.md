@@ -3,6 +3,15 @@
 Notable changes are recorded here. Go module releases use `v`-prefixed
 semantic version tags. Before v1.0.0, the public API may change.
 
+## [0.2.4] - 2026-12-14
+
+CI toolchain security update. No public API changes.
+
+### Fixed
+
+- Updated the Go 1.27 CI jobs to Go 1.27.5, resolving the standard-library
+  vulnerability reported by `govulncheck` for Go 1.27.3.
+
 ## [0.2.3] - 2026-12-14
 
 Stack-backed MakerNote tag parsing and reference-tool archive extraction
@@ -189,6 +198,7 @@ See the [E-M5 contract](docs/em5.md), [rendering contract](docs/rendering.md)
 and [historical readiness report](docs/release-readiness.md) for exact scope,
 recorded validation and remaining limitations.
 
+[0.2.4]: https://github.com/otuschhoff/libraw-go/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/otuschhoff/libraw-go/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/otuschhoff/libraw-go/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/otuschhoff/libraw-go/compare/v0.2.0...v0.2.1
