@@ -18,7 +18,7 @@ func (f *File) rawResources() (pixels, rowBytes, diagnostics int, err error) {
 	if !f.metadata.Geometry.ActiveArea.Present() {
 		diagnostics++
 	}
-	diagnosticBytes, err := bounded.Mul(uint64(diagnostics), 64)
+	diagnosticBytes, err := bounded.Mul(uint64(diagnostics), reserveDiagnosticElem)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -30,7 +30,7 @@ func (f *File) rawResources() (pixels, rowBytes, diagnostics int, err error) {
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if working > uint64(f.limits.WorkingBytes) { //nolint:gosec // resolved WorkingBytes limit is strictly positive
+	if working > f.limits.workingBytes() {
 		return 0, 0, 0, &Error{
 			Op: opDecodeRaw, Kind: ErrLimitExceeded, Layout: f.plan.layout,
 			Detail: "output plane, codec scratch and diagnostics exceed working buffer quota",
@@ -48,8 +48,10 @@ func (f *File) rawResources() (pixels, rowBytes, diagnostics int, err error) {
 	return pixels, rowBytes, diagnostics, err
 }
 
-func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
-	count, rowBytes, diagnosticCount, err := f.rawResources()
+func (f *File) decodeWithReservation(
+	ctx context.Context, fill func(pixels []uint16, scratch []byte) error,
+) (*RawImage, error) {
+	count, scratchBytes, diagnosticCount, err := f.rawResources()
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +68,10 @@ func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Op: opDecodeRaw, Cause: err}
 	}
-	source := f.source.WithContext(ctx)
 	pixels := make([]uint16, count)
-	row := make([]byte, rowBytes)
-	for _, strip := range f.plan.strips {
-		if err := f.decodeWordStrip(ctx, source, strip, row, pixels); err != nil {
-			return nil, err
-		}
+	scratch := make([]byte, scratchBytes)
+	if err := fill(pixels, scratch); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
@@ -84,6 +83,18 @@ func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
 	raw.owner.retain()
 	success = true
 	return raw, nil
+}
+
+func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
+	return f.decodeWithReservation(ctx, func(pixels []uint16, row []byte) error {
+		source := f.source.WithContext(ctx)
+		for _, strip := range f.plan.strips {
+			if err := f.decodeWordStrip(ctx, source, strip, row, pixels); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (f *File) decodeWordStrip(
@@ -124,7 +135,7 @@ func (f *File) reserveRaw() (*bounded.Account, error) {
 	if !f.metadata.Geometry.ActiveArea.Present() {
 		diagnostics++
 	}
-	if err := account.Reserve(f.plan.outputBytes + f.plan.scratchBytes + uint64(diagnostics)*64); err != nil {
+	if err := account.Reserve(f.plan.outputBytes + f.plan.scratchBytes + uint64(diagnostics)*reserveDiagnosticElem); err != nil {
 		return nil, err
 	}
 	return account, nil

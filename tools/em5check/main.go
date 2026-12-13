@@ -31,6 +31,7 @@ import (
 
 type sample struct {
 	path     string
+	rel      string
 	metadata libraw.Metadata
 	render   bool
 }
@@ -113,13 +114,18 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (err error) 
 	if !*all {
 		cases = filterRendered(cases)
 	}
+	rootDir, err := os.OpenRoot(*root)
+	if err != nil {
+		return fmt.Errorf("open root %s: %w", *root, err)
+	}
+	defer closeJoin(&err, rootDir)
 	temp, err := os.MkdirTemp("", "em5-private-check-")
 	if err != nil {
 		return fmt.Errorf("create scratch dir: %w", err)
 	}
 	// Only named per-worker scratch files are created; never remove a photo tree.
 	defer func() { err = errors.Join(err, os.Remove(temp)) }()
-	rawFiles, samples, rendered, err := runWorkers(ctx, cases, *reference, temp, *workers, stderr)
+	rawFiles, samples, rendered, err := runWorkers(ctx, rootDir, cases, *reference, temp, *workers, stderr)
 	if err != nil {
 		return err
 	}
@@ -141,6 +147,7 @@ func filterRendered(cases []sample) []sample {
 }
 
 type workerState struct {
+	rootDir   *os.Root
 	cases     []sample
 	reference string
 	temp      string
@@ -162,7 +169,7 @@ func (w *workerState) runWorker(ctx context.Context, worker int) {
 			return
 		}
 		s := w.cases[i]
-		n, checkErr := check(ctx, s, w.reference, scratch)
+		n, checkErr := check(ctx, w.rootDir, s, w.reference, scratch)
 		if checkErr != nil {
 			w.recordError(s.path, checkErr)
 			return
@@ -190,11 +197,12 @@ func (w *workerState) recordError(path string, checkErr error) {
 }
 
 func runWorkers(
-	ctx context.Context, cases []sample, reference, temp string, workers int, stderr io.Writer,
+	ctx context.Context, rootDir *os.Root, cases []sample, reference, temp string, workers int, stderr io.Writer,
 ) (rawFiles, samples, renderedCount int64, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	state := &workerState{
+		rootDir:   rootDir,
 		cases:     cases,
 		reference: reference,
 		temp:      temp,
@@ -300,7 +308,7 @@ func inspectSample(
 	if err != nil {
 		return sample{}, err
 	}
-	return sample{path: path, metadata: m, render: render}, nil
+	return sample{path: path, rel: rel, metadata: m, render: render}, nil
 }
 
 func isEvidencedEM5(m libraw.Metadata, caps libraw.Capabilities) bool {
@@ -335,7 +343,7 @@ func shouldRenderSample(
 	return render, nil
 }
 
-func check(ctx context.Context, s sample, reference, scratch string) (count int, err error) {
+func check(ctx context.Context, rootDir *os.Root, s sample, reference, scratch string) (count int, err error) {
 	defer func() {
 		removeErr := os.Remove(scratch)
 		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
@@ -346,7 +354,7 @@ func check(ctx context.Context, s sample, reference, scratch string) (count int,
 	if err != nil {
 		return 0, err
 	}
-	input, err := os.Open(s.path)
+	input, err := rootDir.Open(s.rel)
 	if err != nil {
 		return 0, fmt.Errorf("open ORF: %w", err)
 	}

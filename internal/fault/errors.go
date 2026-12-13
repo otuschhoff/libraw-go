@@ -6,6 +6,7 @@ package fault
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Sentinel errors classify parser, decoder, and resource failures.
@@ -35,32 +36,37 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	text := e.Op
+	var b strings.Builder
+	b.WriteString(e.Op)
 	if e.Layout != "" {
-		text += " layout=" + e.Layout
+		b.WriteString(" layout=")
+		b.WriteString(e.Layout)
 	}
 	if e.IFD != nil {
-		text += fmt.Sprintf(" IFD=%d", *e.IFD)
+		fmt.Fprintf(&b, " IFD=%d", *e.IFD)
 	}
 	if e.Tag != nil {
-		text += fmt.Sprintf(" tag=0x%04x", *e.Tag)
+		fmt.Fprintf(&b, " tag=0x%04x", *e.Tag)
 	}
 	if e.Offset != nil {
-		text += fmt.Sprintf(" offset=%d", *e.Offset)
+		fmt.Fprintf(&b, " offset=%d", *e.Offset)
 	}
 	if e.Bit != nil {
-		text += fmt.Sprintf(" bit=%d", *e.Bit)
+		fmt.Fprintf(&b, " bit=%d", *e.Bit)
 	}
 	if e.Kind != nil {
-		text += ": " + e.Kind.Error()
+		b.WriteString(": ")
+		b.WriteString(e.Kind.Error())
 	}
 	if e.Detail != "" {
-		text += ": " + e.Detail
+		b.WriteString(": ")
+		b.WriteString(e.Detail)
 	}
 	if e.Cause != nil {
-		text += ": " + e.Cause.Error()
+		b.WriteString(": ")
+		b.WriteString(e.Cause.Error())
 	}
-	return text
+	return b.String()
 }
 
 func (e *Error) Unwrap() []error {

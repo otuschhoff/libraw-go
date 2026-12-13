@@ -24,8 +24,8 @@ type previewPlan struct {
 }
 
 func (p *parser) tiffPreview(d directory) error {
-	start, hasStart := d.entries[0x201]
-	length, hasLength := d.entries[0x202]
+	start, hasStart := d.entries[tagJPEGInterchangeOffset]
+	length, hasLength := d.entries[tagJPEGInterchangeLength]
 	if !hasStart && !hasLength {
 		return nil
 	}
@@ -41,7 +41,7 @@ func (p *parser) tiffPreview(d directory) error {
 		return err
 	}
 	var orientation Value[Orientation]
-	if e, ok := d.entries[0x112]; ok {
+	if e, ok := d.entries[tagOrientation]; ok {
 		value, err := scalar(e, tiff.Short)
 		if err != nil {
 			return err
@@ -51,8 +51,11 @@ func (p *parser) tiffPreview(d directory) error {
 		}
 		orientation = fileValue(Orientation(value), "preview IFD/0x0112")
 	}
-	//nolint:gosec // TIFF LONG JPEGInterchangeFormat offset is a 32-bit unsigned value
-	return p.addPreview(int64(offset), count, orientation, "TIFF/JPEGInterchangeFormat")
+	off64, err := bounded.Int64(offset)
+	if err != nil {
+		return err
+	}
+	return p.addPreview(off64, count, orientation, "TIFF/JPEGInterchangeFormat")
 }
 
 func (p *parser) addPreview(offset int64, length uint64, orientation Value[Orientation], source string) error {
@@ -62,7 +65,7 @@ func (p *parser) addPreview(offset int64, length uint64, orientation Value[Orien
 	if err := p.source.Extent(offset, length); err != nil {
 		return err
 	}
-	if err := p.reader.Reserve(256); err != nil {
+	if err := p.reader.Reserve(reservePreviewPlan); err != nil {
 		return err
 	}
 	p.previews = append(p.previews, previewPlan{offset: offset, length: length, orientation: orientation, source: source})
@@ -91,12 +94,10 @@ func (p *parser) selectPreview() (*previewPlan, error) {
 }
 
 func (p *parser) validatePreviewCandidate(candidate previewPlan) (previewPlan, bool, error) {
-	//nolint:gosec // resolved MetadataBytes, PreviewBytes, and WorkingBytes limits are positive
-	used := uint64(p.limits.MetadataBytes) - p.reader.Remaining()
-	//nolint:gosec // resolved limits are positive
-	if candidate.length > uint64(p.limits.PreviewBytes) ||
-		candidate.length+64 > uint64(p.limits.WorkingBytes) ||
-		used+jpegScratchBytes > uint64(p.limits.WorkingBytes) {
+	used := p.limits.metadataBytes() - p.reader.Remaining()
+	if candidate.length > p.limits.previewBytes() ||
+		candidate.length+reserveDiagnosticElem > p.limits.workingBytes() ||
+		used+jpegScratchBytes > p.limits.workingBytes() {
 		return previewPlan{}, false, p.diagnostic(
 			diagPreviewLimit, "embedded JPEG exceeds preview or header-working quota", candidate.source,
 		)
@@ -110,8 +111,11 @@ func (p *parser) validatePreviewCandidate(candidate previewPlan) (previewPlan, b
 	if err := p.source.ReadAt(markers[:2], candidate.offset); err != nil {
 		return previewPlan{}, false, err
 	}
-	//nolint:gosec // candidate extent was validated against file size in addPreview
-	if err := p.source.ReadAt(markers[2:], candidate.offset+int64(candidate.length)-2); err != nil {
+	endOffset, err := p.source.Offset(candidate.offset, candidate.length-2)
+	if err != nil {
+		return previewPlan{}, false, err
+	}
+	if err := p.source.ReadAt(markers[2:], endOffset); err != nil {
 		return previewPlan{}, false, err
 	}
 	if markers != [4]byte{0xff, 0xd8, 0xff, 0xd9} {
@@ -128,8 +132,7 @@ func (p *parser) validatePreviewCandidate(candidate previewPlan) (previewPlan, b
 	}
 	if config.Width <= 0 || config.Height <= 0 ||
 		int64(config.Width) > p.limits.Dimension || int64(config.Height) > p.limits.Dimension ||
-		//nolint:gosec // config.Width, config.Height, and Pixels limit are positive
-		uint64(config.Width)*uint64(config.Height) > uint64(p.limits.Pixels) {
+		uint64(config.Width)*uint64(config.Height) > p.limits.pixels() {
 		return previewPlan{}, false, p.diagnostic(
 			diagPreviewLimit, "embedded JPEG dimensions exceed quota", candidate.source,
 		)
@@ -152,10 +155,8 @@ func betterPreview(candidate previewPlan, best *previewPlan) bool {
 	if best == nil {
 		return true
 	}
-	//nolint:gosec // validated preview dimensions are strictly positive
-	area := uint64(candidate.width) * uint64(candidate.height)
-	//nolint:gosec // validated preview dimensions are strictly positive
-	bestArea := uint64(best.width) * uint64(best.height)
+	area := nonNegUint64(int64(candidate.width)) * nonNegUint64(int64(candidate.height))
+	bestArea := nonNegUint64(int64(best.width)) * nonNegUint64(int64(best.height))
 	if area != bestArea {
 		return area > bestArea
 	}
@@ -172,12 +173,15 @@ func (p *parser) previewConfig(candidate previewPlan) (image.Config, error) {
 		return image.Config{}, err
 	}
 	defer p.reader.AccountRelease(jpegScratchBytes)
-	//nolint:gosec // candidate extent was validated against file size in addPreview
+	end, err := p.source.Offset(candidate.offset, candidate.length)
+	if err != nil {
+		return image.Config{}, err
+	}
 	reader := &extentStream{
 		file: &File{source: p.source},
 		ctx:  p.source.Context(),
 		pos:  candidate.offset,
-		end:  candidate.offset + int64(candidate.length),
+		end:  end,
 	}
 	cfg, err := jpeg.DecodeConfig(reader)
 	if err != nil {
@@ -202,8 +206,7 @@ func (f *File) Preview(ctx context.Context) (*Preview, error) {
 		return nil, &Error{Op: opPreview, Kind: ErrNoPreview, Detail: f.caps.Preview.Reason}
 	}
 	plan := f.preview
-	//nolint:gosec // resolved PreviewBytes limit is strictly positive
-	if plan.length > uint64(f.limits.PreviewBytes) {
+	if plan.length > f.limits.previewBytes() {
 		return nil, &Error{Op: opPreview, Kind: ErrLimitExceeded, Detail: "preview exceeds operation buffer quota"}
 	}
 	count, err := bounded.Int(plan.length)
@@ -216,7 +219,7 @@ func (f *File) Preview(ctx context.Context) (*Preview, error) {
 	}
 	diagnosticBytes := uint64(0)
 	if !plan.orientation.Present() {
-		diagnosticBytes = 64
+		diagnosticBytes = reserveDiagnosticElem
 	}
 	if err := account.Reserve(plan.length + diagnosticBytes); err != nil {
 		return nil, err
@@ -230,9 +233,12 @@ func (f *File) Preview(ctx context.Context) (*Preview, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Op: opPreview, Cause: err}
 	}
+	end, err := f.source.Offset(plan.offset, plan.length)
+	if err != nil {
+		return nil, &Error{Op: opPreview, Cause: err}
+	}
 	data := make([]byte, count)
-	//nolint:gosec // plan.length is validated against file size during Open
-	stream := &extentStream{file: f, ctx: ctx, pos: plan.offset, end: plan.offset + int64(plan.length)}
+	stream := &extentStream{file: f, ctx: ctx, pos: plan.offset, end: end}
 	for position := 0; position < len(data); {
 		end := min(position+(32<<10), len(data))
 		n, err := stream.Read(data[position:end])

@@ -34,7 +34,11 @@ const (
 	IFDType
 )
 
-const asciiByteLimit = 0x80
+const (
+	asciiByteLimit     = 0x80
+	entrySizeAllowance = 96
+	inlineArenaChunk   = 64
+)
 
 // Size returns the byte width of one element of t.
 func (t Type) Size() (uint64, error) {
@@ -172,7 +176,8 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	}
 	count := uint64(r.order.Uint16(header[:]))
 	if count > r.maxEntries {
-		return nil, &fault.Error{Op: "TIFF IFD", Kind: fault.ErrLimit, IFD: &offset, Detail: "entry count exceeds quota"}
+		ifdOffset := offset
+		return nil, &fault.Error{Op: "TIFF IFD", Kind: fault.ErrLimit, IFD: &ifdOffset, Detail: "entry count exceeds quota"}
 	}
 	tableBytes := count * 12 // count is a uint16, so these operations cannot overflow.
 	if withNext {
@@ -182,9 +187,9 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	if err != nil {
 		return nil, err
 	}
-	// Entry is smaller than 96 bytes on both supported 32/64-bit platforms.
+	// Entry is smaller than entrySizeAllowance bytes on both supported 32/64-bit platforms.
 	// Include table, entry storage, and the IFD header in the aggregate quota.
-	if err := r.charge(tableBytes + count*96 + 96); err != nil {
+	if err := r.charge(tableBytes + count*entrySizeAllowance + entrySizeAllowance); err != nil {
 		return nil, err
 	}
 	table, err := r.source.Bytes(tableOffset, tableBytes, tableBytes)
@@ -193,15 +198,17 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	}
 	//nolint:gosec // count originates from a uint16 header field and fits in int on 32/64-bit platforms
 	entries := make([]Entry, int(count))
+	var inlineArena []byte
 	for i := range entries {
 		record := table[i*12 : (i+1)*12]
 		tag := r.order.Uint16(record)
 		fieldType := Type(r.order.Uint16(record[2:]))
 		n := r.order.Uint32(record[4:])
 		selected := selectTag == nil || selectTag(tag)
-		entry, err := r.readEntry(tag, fieldType, n, record[8:12], tableOffset+int64(i*12)+8, base, selected)
+		entry, err := r.readEntry(tag, fieldType, n, record[8:12], tableOffset+int64(i*12)+8, base, selected, &inlineArena)
 		if err != nil {
-			return nil, &fault.Error{Op: "TIFF entry", Cause: err, IFD: &offset, Tag: &tag}
+			ifdOffset, errTag := offset, tag
+			return nil, &fault.Error{Op: "TIFF entry", Cause: err, IFD: &ifdOffset, Tag: &errTag}
 		}
 		entries[i] = entry
 	}
@@ -212,7 +219,9 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	return &IFD{Offset: offset, Base: base, Entries: entries, Next: next}, nil
 }
 
-func (r *Reader) readEntry(tag uint16, typ Type, count uint32, inline []byte, inlineOffset, base int64, selected bool) (Entry, error) {
+func (r *Reader) readEntry(
+	tag uint16, typ Type, count uint32, inline []byte, inlineOffset, base int64, selected bool, inlineArena *[]byte,
+) (Entry, error) {
 	entry := Entry{Tag: tag, Type: typ, Count: count, order: r.order, ctx: r.source.Context()}
 	size, err := typ.Size()
 	if err != nil {
@@ -245,7 +254,12 @@ func (r *Reader) readEntry(tag uint16, typ Type, count uint32, inline []byte, in
 		return entry, nil
 	}
 	if length <= 4 {
-		entry.Data = make([]byte, int(length))
+		n := int(length)
+		if len(*inlineArena) < n {
+			*inlineArena = make([]byte, inlineArenaChunk)
+		}
+		entry.Data = (*inlineArena)[:n:n]
+		*inlineArena = (*inlineArena)[n:]
 		copy(entry.Data, inline)
 	} else {
 		entry.Data, err = r.source.Bytes(entry.Offset, length, length)

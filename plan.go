@@ -43,8 +43,15 @@ func (p *parser) makePlan(d directory) (decodePlan, string, error) {
 		width: m.Geometry.Width, height: m.Geometry.Height,
 		bits: m.BitDepth.Value, geometry: m.Geometry, cfa: m.CFA.Value,
 	}
-	//nolint:gosec // Geometry.Width and Height are validated positive ints
-	pixels, err := bounded.Mul(uint64(plan.width), uint64(plan.height))
+	w, err := bounded.Uint64(int64(plan.width))
+	if err != nil {
+		return plan, "", err
+	}
+	h, err := bounded.Uint64(int64(plan.height))
+	if err != nil {
+		return plan, "", err
+	}
+	pixels, err := bounded.Mul(w, h)
 	if err != nil {
 		return plan, "", err
 	}
@@ -71,14 +78,14 @@ func (p *parser) makePlan(d directory) (decodePlan, string, error) {
 }
 
 func (p *parser) planStrips(d directory, width, height int) ([]stripPlan, bool, string, error) {
-	offsets, hasOffsets := d.entries[0x111]
-	counts, hasCounts := d.entries[0x117]
-	rowsEntry, hasRows := d.entries[0x116]
+	offsets, hasOffsets := d.entries[tagStripOffsets]
+	counts, hasCounts := d.entries[tagStripByteCounts]
+	rowsEntry, hasRows := d.entries[tagRowsPerStrip]
 	if hasOffsets != hasCounts {
 		return nil, false, "", corrupt("strip descriptors", "incomplete offset/byte-count pair")
 	}
-	tiles, hasTiles := d.entries[0x144]
-	tileCounts, hasTileCounts := d.entries[0x145]
+	tiles, hasTiles := d.entries[tagTileOffsets]
+	tileCounts, hasTileCounts := d.entries[tagTileByteCounts]
 	if hasTiles != hasTileCounts {
 		return nil, false, "", corrupt("tile descriptors", "incomplete offset/byte-count pair")
 	}
@@ -114,12 +121,15 @@ func (p *parser) buildStripPlans(offsets, counts, rowsEntry tiff.Entry, width, h
 	if rows == 0 {
 		return nil, false, "", badEntry(rowsEntry, "zero rows per strip")
 	}
-	//nolint:gosec // height is validated positive
-	expected := (uint64(height) + rows - 1) / rows
+	h, err := bounded.Uint64(int64(height))
+	if err != nil {
+		return nil, false, "", err
+	}
+	expected := (h + rows - 1) / rows
 	if uint64(offsets.Count) != expected {
 		return nil, false, "", badEntry(offsets, "strip count does not cover rows exactly")
 	}
-	if err := p.reader.Reserve(uint64(offsets.Count) * 64); err != nil {
+	if err := p.reader.Reserve(uint64(offsets.Count) * reserveStripPlan); err != nil {
 		return nil, false, "", err
 	}
 	strips := make([]stripPlan, offsets.Count)
@@ -140,8 +150,7 @@ func (p *parser) buildStripPlans(offsets, counts, rowsEntry tiff.Entry, width, h
 		// orders/gaps remain metadata-only; never concatenate on assumption.
 		if i > 0 {
 			previous := strips[i-1]
-			//nolint:gosec // strip offsets are validated >= 8
-			if uint64(strip.offset) != uint64(previous.offset)+previous.length {
+			if nonNegUint64(strip.offset) != nonNegUint64(previous.offset)+previous.length {
 				word = false
 			}
 		}
@@ -161,29 +170,29 @@ func (p *parser) readStripEntry(offsets, counts tiff.Entry, idx uint32, rows uin
 	if offset < 8 || length == 0 {
 		return stripPlan{}, false, badEntry(offsets, "strip overlaps header or has zero byte count")
 	}
-	//nolint:gosec // TIFF LONG strip offset is a 32-bit unsigned value
-	if err := p.source.Extent(int64(offset), length); err != nil {
+	off64, err := bounded.Int64(offset)
+	if err != nil {
+		return stripPlan{}, false, err
+	}
+	if err := p.source.Extent(off64, length); err != nil {
 		return stripPlan{}, false, err
 	}
 	row := uint64(idx) * rows
-	//nolint:gosec // height is positive and row < height
-	stripRows := min(rows, uint64(height)-row)
-	//nolint:gosec // width is positive
-	isWord := length == uint64(width)*stripRows*2
-	//nolint:gosec // TIFF LONG strip offset fits in int64
-	return stripPlan{offset: int64(offset), length: length, row: row, rows: stripRows}, isWord, nil
+	stripRows := min(rows, nonNegUint64(int64(height))-row)
+	isWord := length == nonNegUint64(int64(width))*stripRows*2
+	return stripPlan{offset: off64, length: length, row: row, rows: stripRows}, isWord, nil
 }
 
 func (p *parser) validateRawEncoding(d directory) (string, error) {
-	bits, err := scalar(d.entries[0x102], tiff.Short)
+	bits, err := scalar(d.entries[tagBitsPerSample], tiff.Short)
 	if err != nil {
 		return "", err
 	}
-	compression, err := scalar(d.entries[0x103], tiff.Short)
+	compression, err := scalar(d.entries[tagCompression], tiff.Short)
 	if err != nil {
 		return "", err
 	}
-	photo, err := scalar(d.entries[0x106], tiff.Short)
+	photo, err := scalar(d.entries[tagPhotometric], tiff.Short)
 	if err != nil {
 		return "", err
 	}
@@ -195,11 +204,11 @@ func (p *parser) validateRawEncoding(d directory) (string, error) {
 		typ  tiff.Type
 		name string
 	}{
-		{0x10a, tiff.Short, "FillOrder"},
-		{0x11c, tiff.Short, "PlanarConfiguration"},
-		{0x13d, tiff.Short, "Predictor"},
-		{0x153, tiff.Short, "SampleFormat"},
-		{0x80e5, tiff.Long, "ImageDepth"},
+		{tagFillOrder, tiff.Short, "FillOrder"},
+		{tagPlanarConfiguration, tiff.Short, "PlanarConfiguration"},
+		{tagPredictor, tiff.Short, "Predictor"},
+		{tagSampleFormat, tiff.Short, "SampleFormat"},
+		{tagImageDepth, tiff.Long, "ImageDepth"},
 	} {
 		entry, ok := d.entries[control.tag]
 		if !ok {
@@ -253,8 +262,7 @@ func (p *parser) selectWordLayout(plan decodePlan) (decodePlan, string, error) {
 		return plan, "unsupported raw CFA for evidenced word layout", nil
 	}
 	plan.layout, plan.rightShift = layoutWord16LEHigh12, 4
-	//nolint:gosec // plan.width is validated positive
-	plan.rowBytes = uint64(plan.width) * 2
+	plan.rowBytes = nonNegUint64(int64(plan.width)) * 2
 	plan.scratchBytes = plan.rowBytes
 	return plan, "identified " + layoutWord16LEHigh12, nil
 }
@@ -307,7 +315,7 @@ func (p *parser) payloadExtents(offsets, counts tiff.Entry) error {
 	if offsets.Type != tiff.Long || counts.Type != tiff.Long || offsets.Count != counts.Count {
 		return badEntry(offsets, "payload offsets/counts require equal LONG arrays")
 	}
-	if err := p.reader.Reserve(uint64(offsets.Count) * 64); err != nil {
+	if err := p.reader.Reserve(uint64(offsets.Count) * reserveStripPlan); err != nil {
 		return err
 	}
 	spans := make([]fileExtent, offsets.Count)
@@ -328,8 +336,7 @@ func (p *parser) payloadExtents(offsets, counts tiff.Entry) error {
 		if err := p.source.Check(); err != nil {
 			return err
 		}
-		//nolint:gosec // span offsets are validated >= 8
-		if uint64(spans[i].offset) < uint64(spans[i-1].offset)+spans[i-1].length {
+		if spans[i].overlaps(spans[i-1]) {
 			return badEntry(offsets, "overlapping payload extents")
 		}
 	}
@@ -348,36 +355,37 @@ func (p *parser) validatePayloadSpan(offsets, counts tiff.Entry, idx uint32) (fi
 	if offset < 8 || count == 0 {
 		return fileExtent{}, badEntry(offsets, "payload overlaps header or has zero byte count")
 	}
-	//nolint:gosec // TIFF LONG payload offset fits in int64
-	if err := p.source.Extent(int64(offset), count); err != nil {
+	off64, err := bounded.Int64(offset)
+	if err != nil {
 		return fileExtent{}, err
 	}
-	if err := p.checkExtentsOverlap(offsets, offset, count, p.tables, "payload overlaps a parsed directory table"); err != nil {
+	if err := p.source.Extent(off64, count); err != nil {
 		return fileExtent{}, err
 	}
-	if err := p.checkExtentsOverlap(offsets, offset, count, p.values, "payload overlaps materialized metadata"); err != nil {
+	span := fileExtent{offset: off64, length: count}
+	if err := p.checkExtentsOverlap(offsets, span, p.tables, "payload overlaps a parsed directory table"); err != nil {
+		return fileExtent{}, err
+	}
+	if err := p.checkExtentsOverlap(offsets, span, p.values, "payload overlaps materialized metadata"); err != nil {
 		return fileExtent{}, err
 	}
 	for _, preview := range p.previews {
 		if err := p.source.Check(); err != nil {
 			return fileExtent{}, err
 		}
-		//nolint:gosec // preview.offset is validated >= 8
-		if offset < uint64(preview.offset)+preview.length && uint64(preview.offset) < offset+count {
+		if span.overlaps(fileExtent{offset: preview.offset, length: preview.length}) {
 			return fileExtent{}, badEntry(offsets, "raw payload overlaps an embedded JPEG extent")
 		}
 	}
-	//nolint:gosec // TIFF LONG payload offset fits in int64
-	return fileExtent{offset: int64(offset), length: count}, nil
+	return span, nil
 }
 
-func (p *parser) checkExtentsOverlap(entry tiff.Entry, offset, count uint64, extents []fileExtent, detail string) error {
+func (p *parser) checkExtentsOverlap(entry tiff.Entry, span fileExtent, extents []fileExtent, detail string) error {
 	for _, ext := range extents {
 		if err := p.source.Check(); err != nil {
 			return err
 		}
-		//nolint:gosec // ext.offset is validated non-negative
-		if offset < uint64(ext.offset)+ext.length && uint64(ext.offset) < offset+count {
+		if span.overlaps(ext) {
 			return badEntry(entry, detail)
 		}
 	}

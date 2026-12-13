@@ -215,38 +215,16 @@ func (f *File) legacyReader(buffer []byte) legacyBits {
 }
 
 func (f *File) decodeLegacy(ctx context.Context) (*RawImage, error) {
-	count, scratchBytes, diagnostics, err := f.rawResources()
-	if err != nil {
-		return nil, err
-	}
-	account, err := f.reserveRaw()
-	if err != nil {
-		return nil, err
-	}
-	success := false
-	defer func() {
-		if !success {
-			account.Close()
+	return f.decodeWithReservation(ctx, func(pixels []uint16, scratch []byte) error {
+		bits := f.legacyReader(scratch)
+		bits.source = f.source.WithContext(ctx)
+		if err := decodeLegacyRows(ctx, &bits, pixels, f.plan.width, f.plan.width, f.plan.height); err != nil {
+			failure := &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
+			if location, ok := errors.AsType[*Error](err); ok {
+				failure.Offset, failure.Bit = location.Offset, location.Bit
+			}
+			return failure
 		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return nil, &Error{Op: opDecodeRaw, Cause: err}
-	}
-	pixels := make([]uint16, count)
-	bits := f.legacyReader(make([]byte, scratchBytes))
-	bits.source = f.source.WithContext(ctx)
-	if err := decodeLegacyRows(ctx, &bits, pixels, f.plan.width, f.plan.width, f.plan.height); err != nil {
-		failure := &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
-		if location, ok := errors.AsType[*Error](err); ok {
-			failure.Offset, failure.Bit = location.Offset, location.Bit
-		}
-		return nil, failure
-	}
-	raw := f.rawImage(pixels, diagnostics)
-	account.Release(f.plan.scratchBytes)
-	raw.budget, raw.account = f.budget, account
-	raw.owner = f.owner
-	raw.owner.retain()
-	success = true
-	return raw, nil
+		return nil
+	})
 }

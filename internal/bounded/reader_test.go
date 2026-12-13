@@ -51,6 +51,18 @@ func TestArithmetic(t *testing.T) {
 			t.Fatalf("32-bit allocation would overflow: %v", err)
 		}
 	}
+	if got, err := Uint64(42); err != nil || got != 42 {
+		t.Fatalf("Uint64(42) = %d, %v", got, err)
+	}
+	if _, err := Uint64(-1); !errors.Is(err, fault.ErrCorrupt) {
+		t.Fatalf("Uint64(-1): %v", err)
+	}
+	if got, err := Int64(math.MaxInt64); err != nil || got != math.MaxInt64 {
+		t.Fatalf("Int64(MaxInt64) = %d, %v", got, err)
+	}
+	if _, err := Int64(math.MaxInt64 + 1); !errors.Is(err, fault.ErrCorrupt) {
+		t.Fatalf("Int64(overflow): %v", err)
+	}
 }
 
 func TestInputValidation(t *testing.T) {

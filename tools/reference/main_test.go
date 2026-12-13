@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -334,7 +335,11 @@ func TestArchiveExtraction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { os.Remove(file.Name()) })
+			t.Cleanup(func() {
+				if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Error(err)
+				}
+			})
 			gz := gzip.NewWriter(file)
 			writer := tar.NewWriter(gz)
 			header := &tar.Header{Name: test.path, Mode: 0o644, Typeflag: test.typ}

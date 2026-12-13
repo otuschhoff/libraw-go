@@ -11,13 +11,7 @@ import (
 	"github.com/otuschhoff/libraw-go/internal/tiff"
 )
 
-const (
-	olympusHeaderBytes = 12
-	tagMakerEquipment  = 0x2010
-	tagMakerSettings   = 0x2020
-	tagMakerProcessing = 0x2040
-	tagMakerCameraID   = 0x0100
-)
+const olympusHeaderBytes = 12
 
 func (p *parser) makerAt(entry tiff.Entry, depth int64) error {
 	base, start, ok, err := p.parseMakerHeader(entry)
@@ -28,7 +22,14 @@ func (p *parser) makerAt(entry tiff.Entry, depth int64) error {
 	if err != nil {
 		return err
 	}
-	for _, tag := range []uint16{tagMakerEquipment, tagMakerSettings, 0x2030, tagMakerProcessing, 0x2050} {
+	subdirs := []uint16{
+		tagOlympusEquipment,
+		tagOlympusCameraSettings,
+		tagOlympusRawDevelopment,
+		tagOlympusImgProcessing,
+		tagOlympusFocusInfo,
+	}
+	for _, tag := range subdirs {
 		e, exists := root.entries[tag]
 		if !exists {
 			continue
@@ -80,25 +81,25 @@ func (p *parser) parseMakerRoot(entry tiff.Entry, start, base, depth int64) (dir
 		return directory{}, badEntry(entry, "MakerNote root directory exceeds declared block")
 	}
 	root, err := p.directory(start, base, depth, false, p.reader, func(tag uint16) bool {
-		isSubdir := tag >= tagMakerEquipment && tag <= 0x2050 && tag%0x10 == 0 && p.makerForm == makerFormOlympus
-		return tag == 0x0200 || tag == 0x1012 || tag == 0x102c || isSubdir
+		isSubdir := tag >= tagOlympusEquipment && tag <= tagOlympusFocusInfo && tag%0x10 == 0 && p.makerForm == makerFormOlympus
+		return tag == tagOlympusSpecialMode || tag == tagOlympusBlackLevel || tag == tagOlympusValidBits || isSubdir
 	})
 	if err != nil {
 		return directory{}, err
 	}
-	if e, ok := root.entries[0x0200]; ok {
+	if e, ok := root.entries[tagOlympusSpecialMode]; ok {
 		values, err := numbers(e, tiff.Long, 3)
 		if err != nil {
 			return directory{}, err
 		}
 		p.mode = fmt.Sprintf("SpecialMode=%d %d %d", values[0], values[1], values[2])
 	}
-	if e, ok := root.entries[0x1012]; ok {
+	if e, ok := root.entries[tagOlympusBlackLevel]; ok {
 		if err := p.blackEntry(e); err != nil {
 			return directory{}, err
 		}
 	}
-	if e, ok := root.entries[0x102c]; ok {
+	if e, ok := root.entries[tagOlympusValidBits]; ok {
 		if err := p.bitsEntry(e); err != nil {
 			return directory{}, err
 		}
@@ -152,8 +153,8 @@ func (p *parser) parseMakerSubdir(tag uint16, e tiff.Entry, base, depth int64) e
 		return err
 	}
 	switch tag {
-	case tagMakerEquipment:
-		if idEntry, ok := child.entries[tagMakerCameraID]; ok {
+	case tagOlympusEquipment:
+		if idEntry, ok := child.entries[tagOlympusCameraID]; ok {
 			value, err := p.text(idEntry)
 			if err != nil {
 				return err
@@ -161,9 +162,9 @@ func (p *parser) parseMakerSubdir(tag uint16, e tiff.Entry, base, depth int64) e
 			p.cameraID, err = p.trimText(value)
 			return err
 		}
-	case tagMakerSettings:
+	case tagOlympusCameraSettings:
 		return p.cameraSettings(child, base)
-	case tagMakerProcessing:
+	case tagOlympusImgProcessing:
 		return p.imageProcessing(child)
 	}
 	return nil
@@ -172,12 +173,14 @@ func (p *parser) parseMakerSubdir(tag uint16, e tiff.Entry, base, depth int64) e
 func makerSelector(parent uint16) func(uint16) bool {
 	return func(tag uint16) bool {
 		switch parent {
-		case tagMakerEquipment:
-			return tag == tagMakerCameraID
-		case tagMakerSettings:
-			return tag == tagMakerCameraID || tag == 0x0101 || tag == 0x0102 || tag == 0x0600
-		case tagMakerProcessing:
-			return tag == tagMakerCameraID || tag == 0x0600 || (tag >= 0x0611 && tag <= 0x0615)
+		case tagOlympusEquipment:
+			return tag == tagOlympusCameraID
+		case tagOlympusCameraSettings:
+			return tag == tagOlympusPreviewValid || tag == tagOlympusPreviewStart ||
+				tag == tagOlympusPreviewLength || tag == tagOlympusDriveMode
+		case tagOlympusImgProcessing:
+			return tag == tagOlympusWBLevels || tag == tagOlympusIPBlackLevel ||
+				(tag >= tagOlympusIPValidBits && tag <= tagOlympusCropHeight)
 		}
 		return false
 	}
@@ -219,7 +222,7 @@ func (p *parser) cameraSettings(d directory, base int64) error {
 }
 
 func (p *parser) cameraSettingsPreview(d directory, base int64) error {
-	valid, exists := d.entries[tagMakerCameraID]
+	valid, exists := d.entries[tagOlympusPreviewValid]
 	if !exists {
 		return nil
 	}
@@ -233,8 +236,8 @@ func (p *parser) cameraSettingsPreview(d directory, base int64) error {
 	if value != 1 {
 		return badEntry(valid, "invalid PreviewImageValid")
 	}
-	start, startOK := d.entries[0x0101]
-	length, lengthOK := d.entries[0x0102]
+	start, startOK := d.entries[tagOlympusPreviewStart]
+	length, lengthOK := d.entries[tagOlympusPreviewLength]
 	if !startOK || !lengthOK {
 		return badEntry(valid, "valid preview lacks start/length")
 	}
@@ -254,7 +257,7 @@ func (p *parser) cameraSettingsPreview(d directory, base int64) error {
 }
 
 func (p *parser) cameraSettingsDriveMode(d directory) error {
-	e, ok := d.entries[0x0600]
+	e, ok := d.entries[tagOlympusDriveMode]
 	if !ok {
 		return nil
 	}
@@ -277,12 +280,12 @@ func (p *parser) imageProcessing(d directory) error {
 	if err := p.imageProcessingWB(d); err != nil {
 		return err
 	}
-	if e, ok := d.entries[0x0600]; ok {
+	if e, ok := d.entries[tagOlympusIPBlackLevel]; ok {
 		if err := p.blackEntry(e); err != nil {
 			return err
 		}
 	}
-	if e, ok := d.entries[0x0611]; ok {
+	if e, ok := d.entries[tagOlympusIPValidBits]; ok {
 		if err := p.bitsEntry(e); err != nil {
 			return err
 		}
@@ -291,7 +294,7 @@ func (p *parser) imageProcessing(d directory) error {
 }
 
 func (p *parser) imageProcessingWB(d directory) error {
-	e, ok := d.entries[tagMakerCameraID]
+	e, ok := d.entries[tagOlympusWBLevels]
 	if !ok {
 		return nil
 	}
@@ -313,7 +316,7 @@ func (p *parser) imageProcessingWB(d directory) error {
 
 func (p *parser) imageProcessingCrop(d directory) error {
 	for i := range 4 {
-		e, ok := d.entries[uint16(0x0612+i)]
+		e, ok := d.entries[tagOlympusCropLeft+uint16(i)]
 		if !ok {
 			continue
 		}

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,11 +40,7 @@ func writeReport(path string, out io.Writer) (err error) {
 	if err != nil {
 		return fmt.Errorf("open input: %w", err)
 	}
-	defer func() {
-		if closeErr := input.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("close input: %w", closeErr)
-		}
-	}()
+	defer func() { err = errors.Join(err, input.Close()) }()
 	info, err := input.Stat()
 	if err != nil {
 		return fmt.Errorf("stat input: %w", err)
@@ -52,11 +49,7 @@ func writeReport(path string, out io.Writer) (err error) {
 	if err != nil {
 		return fmt.Errorf("open ORF: %w", err)
 	}
-	defer func() {
-		if closeErr := file.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("close ORF: %w", closeErr)
-		}
-	}()
+	defer func() { err = errors.Join(err, file.Close()) }()
 	report := struct {
 		SchemaVersion int
 		Metadata      libraw.Metadata

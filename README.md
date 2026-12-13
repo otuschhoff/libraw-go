@@ -2,13 +2,13 @@
 
 A pure-Go Olympus/OM System ORF subset of LibRaw under development.
 
-## Version 0.2.1
+## Version 0.2.2
 
-The current release is tagged `v0.2.1`. See the [changelog](CHANGELOG.md)
+The current release is tagged `v0.2.2`. See the [changelog](CHANGELOG.md)
 for its features, scope and limitations. Install the Go module with:
 
 ```sh
-go get github.com/otuschhoff/libraw-go@v0.2.1
+go get github.com/otuschhoff/libraw-go@v0.2.2
 ```
 
 This is an early, evidence-scoped release, not camera-wide certification.

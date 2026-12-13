@@ -3,6 +3,40 @@
 Notable changes are recorded here. Go module releases use `v`-prefixed
 semantic version tags. Before v1.0.0, the public API may change.
 
+## [0.2.2] - 2026-12-13
+
+Parser allocation reduction, named TIFF/Olympus constants, checked conversion
+helpers, tool error/TOCTOU hardening, and CI static-analysis gating. No public
+API changes.
+
+### Added
+
+- Checked integer conversion helpers (`bounded.Uint64`, `bounded.Int64`) with
+  unit tests and non-negative `uint64` accessors on `Limits`.
+- Named classic TIFF, EXIF, and Olympus MakerNote tag constants and conservative
+  accounting allowance constants in `constants.go`.
+- CI `lint` job in `.github/workflows/ci.yml` running `golangci-lint` (default
+  and `integration` tags, plus `fmt --diff`) and `govulncheck ./...`.
+
+### Changed
+
+- Cut `Open` heap allocations by 62%–71% (530–575 → 153–208 allocs/op on
+  reference fixtures) via a per-IFD 64-byte chunked arena for inline TIFF values
+  and stack-local error-path offset copies in `directory` / `ReadDirectory`.
+- Reduced production `//nolint:gosec` directives from 68 to 31 via checked
+  conversions and unified `fileExtent.overlaps`.
+- Shared raw-decode reservation/ownership lifecycle via `decodeWithReservation`,
+  hoisted the static `approvedProfiles` table, and switched `fault.Error.Error`
+  to `strings.Builder`.
+
+### Fixed
+
+- Closed the remaining `os.OpenRoot` TOCTOU window in `tools/em5check` by
+  passing `*os.Root` and relative paths into `check`.
+- Fixed unchecked `Close`/`os.Remove`/`os.RemoveAll` errors in
+  `tools/reference/main.go` and `tools/reference/main_test.go`, and aligned
+  `cmd/orfinfo` on `errors.Join` for close errors.
+
 ## [0.2.1] - 2026-12-13
 
 Static analysis configuration, maintainability refactoring, error-handling
@@ -136,6 +170,7 @@ See the [E-M5 contract](docs/em5.md), [rendering contract](docs/rendering.md)
 and [historical readiness report](docs/release-readiness.md) for exact scope,
 recorded validation and remaining limitations.
 
+[0.2.2]: https://github.com/otuschhoff/libraw-go/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/otuschhoff/libraw-go/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/otuschhoff/libraw-go/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/otuschhoff/libraw-go/releases/tag/v0.1.0

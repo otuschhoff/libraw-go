@@ -38,6 +38,22 @@ func Int(n uint64) (int, error) {
 	return int(n), nil
 }
 
+// Uint64 converts a non-negative int64 to uint64.
+func Uint64(n int64) (uint64, error) {
+	if n < 0 {
+		return 0, &fault.Error{Op: "convert", Kind: fault.ErrCorrupt, Detail: "negative integer value"}
+	}
+	return uint64(n), nil
+}
+
+// Int64 converts a uint64 to int64 after checking against math.MaxInt64.
+func Int64(n uint64) (int64, error) {
+	if n > math.MaxInt64 {
+		return 0, &fault.Error{Op: "convert", Kind: fault.ErrCorrupt, Detail: "unsigned value exceeds int64"}
+	}
+	return int64(n), nil
+}
+
 // Reader is immutable and safe for concurrent calls when its borrowed input is.
 // The caller owns the input and must keep it unchanged for the reader's lifetime.
 type Reader struct {

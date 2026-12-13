@@ -93,8 +93,7 @@ func Render(ctx context.Context, raw *RawImage, opts RenderOptions) (*RenderedIm
 	if err := ctx.Err(); err != nil {
 		return nil, &Error{Op: opRender, Cause: err}
 	}
-	//nolint:gosec // plan.outputBytes is validated positive and <= plan.workingBytes
-	account.Release(plan.workingBytes - uint64(plan.outputBytes))
+	account.Release(plan.workingBytes - nonNegUint64(int64(plan.outputBytes)))
 	success = true
 	return &RenderedImage{NRGBA64: output, account: account}, nil
 }
@@ -211,13 +210,11 @@ func validateRenderRaw(raw *RawImage, limits Limits, pixels bool) error {
 	if err != nil {
 		return err
 	}
-	//nolint:gosec // resolved Pixels limit is strictly positive
 	if int64(raw.Width) > limits.Dimension || int64(raw.Height) > limits.Dimension ||
-		sensorPixels > uint64(limits.Pixels) {
+		sensorPixels > limits.pixels() {
 		return &Error{Op: opRender, Kind: ErrLimitExceeded, Detail: "RAW dimensions/pixels exceed render limits"}
 	}
-	//nolint:gosec // raw.Stride >= raw.Width > 0 and raw.Height > 0 are validated above
-	count, err := bounded.Mul(uint64(raw.Stride), uint64(raw.Height))
+	count, err := bounded.Mul(nonNegUint64(int64(raw.Stride)), uint64(raw.Height))
 	if err != nil {
 		return err
 	}
@@ -394,8 +391,7 @@ func finalizeRenderPlan(plan renderPlan, limits Limits) (renderPlan, error) {
 	if plan.orientation >= OrientationLeftTop {
 		plan.width, plan.height = plan.height, plan.width
 	}
-	//nolint:gosec // plan.width and plan.height are validated >= 2
-	outputPixels, err := bounded.Mul(uint64(plan.width), uint64(plan.height))
+	outputPixels, err := bounded.Mul(nonNegUint64(int64(plan.width)), nonNegUint64(int64(plan.height)))
 	if err != nil {
 		return plan, err
 	}
@@ -403,8 +399,7 @@ func finalizeRenderPlan(plan renderPlan, limits Limits) (renderPlan, error) {
 	if err != nil {
 		return plan, err
 	}
-	//nolint:gosec // plan.crop.Dx() is validated >= 2
-	scratch, err := bounded.Mul(uint64(plan.crop.Dx()), 24)
+	scratch, err := bounded.Mul(nonNegUint64(int64(plan.crop.Dx())), 24)
 	if err != nil {
 		return plan, err
 	}
@@ -412,15 +407,16 @@ func finalizeRenderPlan(plan renderPlan, limits Limits) (renderPlan, error) {
 	if err != nil {
 		return plan, err
 	}
-	//nolint:gosec // resolved WorkingBytes limit is strictly positive
-	if plan.workingBytes > uint64(limits.WorkingBytes) {
+	if plan.workingBytes > limits.workingBytes() {
 		return renderFail(ErrLimitExceeded, "render output and three-row scratch exceed working quota")
 	}
 	if _, err := bounded.Int(plan.workingBytes); err != nil {
 		return plan, err
 	}
-	//nolint:gosec // output <= plan.workingBytes which passed bounded.Int
-	plan.outputBytes = int(output)
+	plan.outputBytes, err = bounded.Int(output)
+	if err != nil {
+		return plan, err
+	}
 	return plan, nil
 }
 

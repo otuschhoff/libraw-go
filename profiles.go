@@ -12,12 +12,46 @@ type cameraProfile struct {
 
 type profileSpec struct {
 	model, cameraID, layout string
-	matchMode               func(string) bool
+	mode                    string // empty means match via em5CaptureMode
 	profile                 cameraProfile
 }
 
-func exactMode(want string) func(string) bool {
-	return func(mode string) bool { return mode == want }
+var approvedProfiles = [...]profileSpec{
+	{
+		model: "E-1", cameraID: "D4040", layout: layoutWord16LEHigh12, mode: modeE1Single,
+		profile: cameraProfile{
+			width: 2624, height: 1966, white: 4095, origin: OriginEstimate,
+			coefficients: [9]int{11846, -4767, -945, -7027, 15878, 1089, -2699, 4122, 8311},
+		},
+	},
+	{
+		model: "E-400", cameraID: "S0009", layout: layoutWord16LEHigh12, mode: modeSingle,
+		profile: cameraProfile{
+			width: 3768, height: 2840, white: 4095, origin: OriginEstimate,
+			coefficients: [9]int{6169, -1483, -21, -7107, 14761, 2536, -2904, 3580, 8568},
+		},
+	},
+	{
+		model: modelE410, cameraID: "S0013", layout: layoutLegacyPredictive12, mode: modeE410Burst,
+		profile: cameraProfile{
+			width: 3720, height: 2800, white: 3946, origin: OriginProfile,
+			coefficients: [9]int{8856, -2582, -1026, -7761, 15766, 2082, -2009, 2575, 7469},
+		},
+	},
+	{
+		model: "E-510", cameraID: "S0010", layout: layoutLegacyPredictive12, mode: modeSingle,
+		profile: cameraProfile{
+			width: 3720, height: 2800, white: 3946, origin: OriginProfile,
+			coefficients: [9]int{8785, -2529, -1033, -7639, 15624, 2112, -1783, 2300, 7817},
+		},
+	},
+	{
+		model: modelEM5, cameraID: cameraIDEM5, layout: layoutLegacyPredictive12,
+		profile: cameraProfile{
+			width: 4640, height: 3472, white: 4065, origin: OriginProfile,
+			coefficients: [9]int{8380, -2630, -639, -2887, 10725, 2496, -627, 1427, 5438},
+		},
+	},
 }
 
 func (p *parser) lookupProfile(plan decodePlan) (cameraProfile, bool) {
@@ -25,46 +59,13 @@ func (p *parser) lookupProfile(plan decodePlan) (cameraProfile, bool) {
 	if m.NormalizedMake != makeOlympus || plan.bits != 12 {
 		return cameraProfile{}, false
 	}
-	specs := []profileSpec{
-		{
-			model: "E-1", cameraID: "D4040", layout: layoutWord16LEHigh12, matchMode: exactMode(modeE1Single),
-			profile: cameraProfile{
-				width: 2624, height: 1966, white: 4095, origin: OriginEstimate,
-				coefficients: [9]int{11846, -4767, -945, -7027, 15878, 1089, -2699, 4122, 8311},
-			},
-		},
-		{
-			model: "E-400", cameraID: "S0009", layout: layoutWord16LEHigh12, matchMode: exactMode(modeSingle),
-			profile: cameraProfile{
-				width: 3768, height: 2840, white: 4095, origin: OriginEstimate,
-				coefficients: [9]int{6169, -1483, -21, -7107, 14761, 2536, -2904, 3580, 8568},
-			},
-		},
-		{
-			model: modelE410, cameraID: "S0013", layout: layoutLegacyPredictive12, matchMode: exactMode(modeE410Burst),
-			profile: cameraProfile{
-				width: 3720, height: 2800, white: 3946, origin: OriginProfile,
-				coefficients: [9]int{8856, -2582, -1026, -7761, 15766, 2082, -2009, 2575, 7469},
-			},
-		},
-		{
-			model: "E-510", cameraID: "S0010", layout: layoutLegacyPredictive12, matchMode: exactMode(modeSingle),
-			profile: cameraProfile{
-				width: 3720, height: 2800, white: 3946, origin: OriginProfile,
-				coefficients: [9]int{8785, -2529, -1033, -7639, 15624, 2112, -1783, 2300, 7817},
-			},
-		},
-		{
-			model: modelEM5, cameraID: cameraIDEM5, layout: layoutLegacyPredictive12, matchMode: em5CaptureMode,
-			profile: cameraProfile{
-				width: 4640, height: 3472, white: 4065, origin: OriginProfile,
-				coefficients: [9]int{8380, -2630, -639, -2887, 10725, 2496, -627, 1427, 5438},
-			},
-		},
-	}
-	for _, spec := range specs {
+	for _, spec := range approvedProfiles {
+		modeMatch := spec.mode == p.mode
+		if spec.mode == "" {
+			modeMatch = em5CaptureMode(p.mode)
+		}
 		if m.NormalizedModel == spec.model && p.cameraID == spec.cameraID &&
-			plan.layout == spec.layout && spec.matchMode(p.mode) {
+			plan.layout == spec.layout && modeMatch {
 			return spec.profile, true
 		}
 	}

@@ -47,18 +47,25 @@ type fileExtent struct {
 	length uint64
 }
 
+func (a fileExtent) overlaps(b fileExtent) bool {
+	if a.offset < 0 || b.offset < 0 {
+		return false
+	}
+	aStart, bStart := uint64(a.offset), uint64(b.offset)
+	return aStart < bStart+b.length && bStart < aStart+a.length
+}
+
 func openORF(source *bounded.Reader, limits Limits, account *bounded.Account) (*File, error) {
 	first, err := readORFHeader(source)
 	if err != nil {
 		return nil, err
 	}
-	//nolint:gosec // resolved limits are strictly positive
-	reader, err := tiff.New(source, binary.LittleEndian, uint64(limits.EntriesPerIFD), uint64(limits.MetadataBytes))
+	reader, err := tiff.New(source, binary.LittleEndian, limits.entriesPerIFD(), limits.metadataBytes())
 	if err != nil {
 		return nil, err
 	}
 	reader.SetAccount(account)
-	if err := reader.Reserve(2048); err != nil {
+	if err := reader.Reserve(reserveParserBase); err != nil {
 		return nil, err
 	}
 	p := &parser{source: source, reader: reader, limits: limits, visited: map[int64]bool{}}
@@ -146,7 +153,7 @@ func (p *parser) selectRawDirectory() (*directory, error) {
 }
 
 func (p *parser) parseExifPointer(selected directory) error {
-	exif, ok := selected.entries[0x8769]
+	exif, ok := selected.entries[tagExifIFD]
 	if !ok {
 		return nil
 	}
@@ -157,8 +164,11 @@ func (p *parser) parseExifPointer(selected directory) error {
 	if offset == 0 {
 		return corrupt("EXIF pointer", "null directory reference")
 	}
-	//nolint:gosec // TIFF EXIF pointer is a 32-bit unsigned offset
-	return p.exifAt(int64(offset), selected.depth+1)
+	exifOffset, err := bounded.Int64(offset)
+	if err != nil {
+		return err
+	}
+	return p.exifAt(exifOffset, selected.depth+1)
 }
 
 func buildFileCapabilities(f *File, plan decodePlan, reason string, preview *previewPlan, limits Limits) Capabilities {
@@ -195,16 +205,22 @@ func buildFileCapabilities(f *File, plan decodePlan, reason string, preview *pre
 
 func (p *parser) directory(offset, base, depth int64, classic bool, reader *tiff.Reader, selectTag func(uint16) bool) (directory, error) {
 	if depth > p.limits.Depth || int64(len(p.visited)) >= p.limits.IFDs {
-		return directory{}, &Error{Op: opIFDGraph, Kind: ErrLimitExceeded, IFD: &offset, Detail: "depth or total directory quota exceeded"}
+		ifdOffset := offset
+		return directory{}, &Error{
+			Op: opIFDGraph, Kind: ErrLimitExceeded, IFD: &ifdOffset,
+			Detail: "depth or total directory quota exceeded",
+		}
 	}
 	if p.visited[offset] {
-		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "cyclic or aliased directory reference"}
+		ifdOffset := offset
+		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &ifdOffset, Detail: "cyclic or aliased directory reference"}
 	}
 	if offset < 8 {
-		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "directory overlaps ORF header"}
+		ifdOffset := offset
+		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &ifdOffset, Detail: "directory overlaps ORF header"}
 	}
 	p.visited[offset] = true
-	if err := reader.Reserve(512); err != nil {
+	if err := reader.Reserve(reserveDirectoryBase); err != nil {
 		return directory{}, err
 	}
 	ifd, err := reader.ReadDirectory(offset, base, classic, selectTag)
@@ -213,31 +229,32 @@ func (p *parser) directory(offset, base, depth int64, classic bool, reader *tiff
 	}
 	// Include map capacity rounding and selected-value extent storage, not
 	// merely the size of one key/value pair at full occupancy.
-	if err := reader.Reserve(uint64(len(ifd.Entries)) * 256); err != nil {
+	if err := reader.Reserve(uint64(len(ifd.Entries)) * reserveDirectoryEntry); err != nil {
 		return directory{}, err
 	}
 	length := uint64(2 + len(ifd.Entries)*12)
 	if classic {
 		length += 4
 	}
+	current := fileExtent{offset: offset, length: length}
 	for _, table := range p.tables {
 		if err := p.source.Check(); err != nil {
 			return directory{}, err
 		}
-		//nolint:gosec // offset and table.offset are validated >= 8
-		if uint64(offset) < uint64(table.offset)+table.length && uint64(table.offset) < uint64(offset)+length {
-			return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "overlapping directory tables"}
+		if current.overlaps(table) {
+			ifdOffset := offset
+			return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &ifdOffset, Detail: "overlapping directory tables"}
 		}
 	}
-	p.tables = append(p.tables, fileExtent{offset: offset, length: length})
+	p.tables = append(p.tables, current)
 	d := directory{entries: make(map[uint16]tiff.Entry, len(ifd.Entries)), offset: offset, depth: depth, next: ifd.Next}
 	for _, entry := range ifd.Entries {
 		if err := p.source.Check(); err != nil {
 			return directory{}, err
 		}
 		if _, exists := d.entries[entry.Tag]; exists {
-			tag := entry.Tag
-			return directory{}, &Error{Op: "IFD entries", Kind: ErrCorrupt, IFD: &offset, Tag: &tag, Detail: "duplicate tag"}
+			ifdOffset, tag := offset, entry.Tag
+			return directory{}, &Error{Op: "IFD entries", Kind: ErrCorrupt, IFD: &ifdOffset, Tag: &tag, Detail: "duplicate tag"}
 		}
 		d.entries[entry.Tag] = entry
 		if len(entry.Data) > 4 {
@@ -249,9 +266,12 @@ func (p *parser) directory(offset, base, depth int64, classic bool, reader *tiff
 
 func imageTag(tag uint16) bool {
 	switch tag {
-	case 0xfe, 0x100, 0x101, 0x102, 0x103, 0x106, 0x10f, 0x110, 0x111, 0x112,
-		0x115, 0x116, 0x117, 0x131, 0x14a, 0x201, 0x202, 0x8769, 0x142, 0x143, 0x144, 0x145,
-		0x10a, 0x11c, 0x13d, 0x153, 0x80e5:
+	case tagNewSubfileType, tagImageWidth, tagImageLength, tagBitsPerSample, tagCompression,
+		tagPhotometric, tagMake, tagModel, tagStripOffsets, tagOrientation,
+		tagSamplesPerPixel, tagRowsPerStrip, tagStripByteCounts, tagSoftware, tagSubIFDs,
+		tagJPEGInterchangeOffset, tagJPEGInterchangeLength, tagExifIFD,
+		tagTileWidth, tagTileLength, tagTileOffsets, tagTileByteCounts,
+		tagFillOrder, tagPlanarConfiguration, tagPredictor, tagSampleFormat, tagImageDepth:
 		return true
 	}
 	return false
@@ -276,7 +296,7 @@ func (p *parser) imagesAt(offset, depth int64) error {
 }
 
 func (p *parser) parseSubIFDs(d directory, depth int64) error {
-	subs, ok := d.entries[0x14a]
+	subs, ok := d.entries[tagSubIFDs]
 	if !ok {
 		return nil
 	}
@@ -291,8 +311,11 @@ func (p *parser) parseSubIFDs(d directory, depth int64) error {
 		if sub == 0 {
 			return badEntry(subs, "null SubIFD reference")
 		}
-		//nolint:gosec // TIFF SubIFD entry is a 32-bit unsigned offset
-		if err := p.imagesAt(int64(sub), depth); err != nil {
+		subOffset, err := bounded.Int64(sub)
+		if err != nil {
+			return err
+		}
+		if err := p.imagesAt(subOffset, depth); err != nil {
 			return err
 		}
 	}
@@ -300,24 +323,24 @@ func (p *parser) parseSubIFDs(d directory, depth int64) error {
 }
 
 func rawCandidate(d directory) (bool, error) {
-	for _, tag := range []uint16{0x100, 0x101, 0x102, 0x103, 0x106, 0x115} {
+	for _, tag := range []uint16{tagImageWidth, tagImageLength, tagBitsPerSample, tagCompression, tagPhotometric, tagSamplesPerPixel} {
 		if _, ok := d.entries[tag]; !ok {
 			return false, nil
 		}
 	}
-	photo, err := scalar(d.entries[0x106], tiff.Short)
+	photo, err := scalar(d.entries[tagPhotometric], tiff.Short)
 	if err != nil {
 		return false, err
 	}
-	samples, err := scalar(d.entries[0x115], tiff.Short)
+	samples, err := scalar(d.entries[tagSamplesPerPixel], tiff.Short)
 	if err != nil {
 		return false, err
 	}
-	compression, err := scalar(d.entries[0x103], tiff.Short)
+	compression, err := scalar(d.entries[tagCompression], tiff.Short)
 	if err != nil {
 		return false, err
 	}
-	if reduced, ok := d.entries[0xfe]; ok {
+	if reduced, ok := d.entries[tagNewSubfileType]; ok {
 		value, err := scalar(reduced, tiff.Long)
 		if err != nil {
 			return false, err
@@ -334,7 +357,7 @@ func (p *parser) imageMetadata(d directory) error {
 	for _, field := range []struct {
 		tag uint16
 		dst *string
-	}{{0x10f, &m.Make}, {0x110, &m.Model}} {
+	}{{tagMake, &m.Make}, {tagModel, &m.Model}} {
 		if entry, ok := d.entries[field.tag]; ok {
 			text, err := p.text(entry)
 			if err != nil {
@@ -360,27 +383,34 @@ func (p *parser) imageMetadata(d directory) error {
 	default:
 		m.NormalizedMake = makeName
 	}
-	if e, ok := d.entries[0x131]; ok {
+	if e, ok := d.entries[tagSoftware]; ok {
 		value, err := p.text(e)
 		if err != nil {
 			return err
 		}
 		m.Software = fileValue(value, "IFD/0x0131")
 	}
-	width, err := scalar(d.entries[0x100], tiff.Long, tiff.Short)
+	width, err := scalar(d.entries[tagImageWidth], tiff.Long, tiff.Short)
 	if err != nil {
 		return err
 	}
-	height, err := scalar(d.entries[0x101], tiff.Long, tiff.Short)
+	height, err := scalar(d.entries[tagImageLength], tiff.Long, tiff.Short)
 	if err != nil {
 		return err
 	}
 	if err := p.dimensions(width, height); err != nil {
 		return err
 	}
-	//nolint:gosec // width and height are validated by p.dimensions against limits and platform int
-	m.Geometry = Geometry{StoredWidth: int(width), StoredHeight: int(height), Width: int(width), Height: int(height)}
-	if e, ok := d.entries[0x112]; ok {
+	w, err := bounded.Int(width)
+	if err != nil {
+		return err
+	}
+	h, err := bounded.Int(height)
+	if err != nil {
+		return err
+	}
+	m.Geometry = Geometry{StoredWidth: w, StoredHeight: h, Width: w, Height: h}
+	if e, ok := d.entries[tagOrientation]; ok {
 		value, err := scalar(e, tiff.Short)
 		if err != nil {
 			return err
@@ -401,8 +431,7 @@ func (p *parser) dimensions(width, height uint64) error {
 	if err != nil {
 		return err
 	}
-	//nolint:gosec // resolved Dimension and Pixels limits are strictly positive
-	if width > uint64(p.limits.Dimension) || height > uint64(p.limits.Dimension) || pixels > uint64(p.limits.Pixels) {
+	if width > p.limits.dimension() || height > p.limits.dimension() || pixels > p.limits.pixels() {
 		return &Error{Op: "geometry", Kind: ErrLimitExceeded, Detail: "dimensions or pixel count exceed quota"}
 	}
 	if _, err := bounded.Int(pixels); err != nil {
@@ -442,7 +471,7 @@ func (p *parser) trimText(text string) (string, error) {
 func (p *parser) exifAt(offset, depth int64) error {
 	d, err := p.directory(offset, 0, depth, true, p.reader, func(tag uint16) bool {
 		switch tag {
-		case 0x829a, 0x829d, 0x8827, 0x920a, 0xa302:
+		case tagExposureTime, tagFNumber, tagISOSpeedRatings, tagFocalLength, tagCFAPattern:
 			return true
 		}
 		return false
@@ -456,19 +485,19 @@ func (p *parser) exifAt(offset, depth int64) error {
 	if err := p.parseExifRationals(d); err != nil {
 		return err
 	}
-	if e, ok := d.entries[0x8827]; ok {
+	if e, ok := d.entries[tagISOSpeedRatings]; ok {
 		value, err := scalar(e, tiff.Short)
 		if err != nil {
 			return err
 		}
 		p.metadata.ISO = fileValue(float64(value), "EXIF/0x8827")
 	}
-	if e, ok := d.entries[0xa302]; ok {
+	if e, ok := d.entries[tagCFAPattern]; ok {
 		if err := p.parseExifCFA(e); err != nil {
 			return err
 		}
 	}
-	if maker, ok := d.entries[0x927c]; ok {
+	if maker, ok := d.entries[tagMakerNote]; ok {
 		if maker.Type != tiff.Undefined {
 			return badEntry(maker, "MakerNote must be UNDEFINED bytes")
 		}
@@ -481,7 +510,11 @@ func (p *parser) parseExifRationals(d directory) error {
 	for _, field := range []struct {
 		tag uint16
 		dst *Value[float64]
-	}{{0x829a, &p.metadata.ExposureTime}, {0x829d, &p.metadata.FNumber}, {0x920a, &p.metadata.FocalLength}} {
+	}{
+		{tagExposureTime, &p.metadata.ExposureTime},
+		{tagFNumber, &p.metadata.FNumber},
+		{tagFocalLength, &p.metadata.FocalLength},
+	} {
 		e, ok := d.entries[field.tag]
 		if !ok {
 			continue
@@ -581,7 +614,7 @@ func numbers(e tiff.Entry, typ tiff.Type, count uint32) ([]uint64, error) {
 func (p *parser) diagnostic(code, message, source string) error {
 	// Double the element allowance covers append capacity growth and both
 	// old/new arrays during replacement. Strings may be parser-generated.
-	if err := p.reader.Reserve(192 + uint64(len(code)) + uint64(len(message)) + uint64(len(source))); err != nil {
+	if err := p.reader.Reserve(reserveDiagnosticBase + uint64(len(code)) + uint64(len(message)) + uint64(len(source))); err != nil {
 		return err
 	}
 	p.metadata.Diagnostics = append(p.metadata.Diagnostics, Diagnostic{Code: code, Message: message, Source: source})

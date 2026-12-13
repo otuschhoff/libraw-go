@@ -74,3 +74,17 @@ func (o OpenOptions) Resolve() (Limits, error) {
 	}
 	return limits, nil
 }
+
+func nonNegUint64(v int64) uint64 {
+	if v <= 0 {
+		return 0
+	}
+	return uint64(v)
+}
+
+func (l Limits) entriesPerIFD() uint64 { return nonNegUint64(l.EntriesPerIFD) }
+func (l Limits) metadataBytes() uint64 { return nonNegUint64(l.MetadataBytes) }
+func (l Limits) previewBytes() uint64  { return nonNegUint64(l.PreviewBytes) }
+func (l Limits) workingBytes() uint64  { return nonNegUint64(l.WorkingBytes) }
+func (l Limits) dimension() uint64     { return nonNegUint64(l.Dimension) }
+func (l Limits) pixels() uint64        { return nonNegUint64(l.Pixels) }

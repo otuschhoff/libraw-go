@@ -186,7 +186,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(temp)
+		defer func() {
+			if removeErr := os.RemoveAll(temp); removeErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "cleanup %s: %v\n", temp, removeErr)
+			}
+		}()
 		for pass := 1; pass <= 2; pass++ {
 			generated, err := generate(pins, corpus, filepath.Join(temp, fmt.Sprint(pass)))
 			if err != nil {
@@ -316,12 +320,12 @@ func writeJSON(path string, value any) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func digest(path string) (artifact, error) {
+func digest(path string) (art artifact, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return artifact{}, err
 	}
-	defer file.Close()
+	defer func() { err = errors.Join(err, file.Close()) }()
 	hash := sha256.New()
 	n, err := io.Copy(hash, file)
 	if err != nil {
@@ -341,7 +345,7 @@ func requireHash(path, want string) error {
 	return nil
 }
 
-func download(url, path, want string) error {
+func download(url, path, want string) (err error) {
 	if _, err := os.Stat(path); err == nil {
 		if err := requireHash(path, want); err != nil {
 			return err
@@ -359,7 +363,7 @@ func download(url, path, want string) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: HTTP %s", url, response.Status)
 	}
@@ -367,7 +371,11 @@ func download(url, path, want string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temp.Name())
+	defer func() {
+		if removeErr := os.Remove(temp.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, removeErr)
+		}
+	}()
 	n, copyErr := io.Copy(temp, io.LimitReader(response.Body, (256<<20)+1))
 	closeErr := temp.Close()
 	if copyErr != nil {
@@ -389,7 +397,7 @@ func download(url, path, want string) error {
 	return nil
 }
 
-func extract(src source, destination string) error {
+func extract(src source, destination string) (err error) {
 	archive := filepath.Join(cache, src.Archive)
 	if err := requireHash(archive, src.SHA256); err != nil {
 		return err
@@ -398,12 +406,12 @@ func extract(src source, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { err = errors.Join(err, file.Close()) }()
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return err
 	}
-	defer gz.Close()
+	defer func() { err = errors.Join(err, gz.Close()) }()
 	reader := tar.NewReader(gz)
 	var total int64
 	for {
@@ -473,7 +481,7 @@ func command(directory, name string, args ...string) ([]byte, error) {
 	return output, nil
 }
 
-func build(pins lock) error {
+func build(pins lock) (err error) {
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return err
 	}
@@ -481,7 +489,7 @@ func build(pins lock) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(temp)
+	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
 	for _, src := range []source{pins.LibRaw, pins.ExifTool} {
 		if err := extract(src, temp); err != nil {
 			return err
@@ -698,29 +706,25 @@ func referenceToolchain(pins lock, version string) error {
 	return nil
 }
 
-func compress(path string) error {
+func compress(path string) (err error) {
 	in, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { err = errors.Join(err, in.Close()) }()
 	out, err := os.OpenFile(path+".gz", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() { err = errors.Join(err, out.Close()) }()
 	gz, err := gzip.NewWriterLevel(out, gzip.BestCompression)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(gz, in); err != nil {
-		gz.Close()
-		return err
+		return errors.Join(err, gz.Close())
 	}
-	if err := gz.Close(); err != nil {
-		return err
-	}
-	return out.Close()
+	return gz.Close()
 }
 
 func exifMetadata(script, input, version string) (map[string]any, error) {
@@ -811,15 +815,12 @@ func verify(corpus manifest) error {
 		}
 		gz, err := gzip.NewReader(file)
 		if err != nil {
-			file.Close()
-			return err
+			return errors.Join(err, file.Close())
 		}
 		hash := sha256.New()
 		n, readErr := io.Copy(hash, io.LimitReader(gz, result.SampleCount*2+1))
-		gz.Close()
-		file.Close()
-		if readErr != nil {
-			return readErr
+		if err := errors.Join(readErr, gz.Close(), file.Close()); err != nil {
+			return err
 		}
 		if n != result.SampleCount*2 || hex.EncodeToString(hash.Sum(nil)) != result.SamplesSHA256 {
 			return fmt.Errorf("%s: decompressed sample hash/length mismatch", f.ID)
@@ -846,13 +847,12 @@ func verify(corpus manifest) error {
 
 // inspect intentionally handles only the small IFD0/ExifIFD subset measured
 // in this corpus. It is an evidence instrument, not the production TIFF parser.
-func inspect(path string) (layoutEvidence, error) {
-	var result layoutEvidence
+func inspect(path string) (result layoutEvidence, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return result, err
 	}
-	defer file.Close()
+	defer func() { err = errors.Join(err, file.Close()) }()
 	stat, err := file.Stat()
 	if err != nil {
 		return result, err
@@ -1011,7 +1011,7 @@ func inspect(path string) (layoutEvidence, error) {
 	return result, nil
 }
 
-func compareWords(input, samples string, evidence layoutEvidence, shift uint) (int64, int64, error) {
+func compareWords(input, samples string, evidence layoutEvidence, shift uint) (mismatches, low4 int64, err error) {
 	if shift != 4 || !evidence.Contiguous || evidence.ByteOrder != "little-endian" ||
 		evidence.PayloadBytes != uint64(evidence.Width)*uint64(evidence.Height)*2 {
 		return 0, 0, errors.New("word fixture contradicts high12 layout")
@@ -1020,15 +1020,14 @@ func compareWords(input, samples string, evidence layoutEvidence, shift uint) (i
 	if err != nil {
 		return 0, 0, err
 	}
-	defer in.Close()
+	defer func() { err = errors.Join(err, in.Close()) }()
 	out, err := os.Open(samples)
 	if err != nil {
 		return 0, 0, err
 	}
-	defer out.Close()
+	defer func() { err = errors.Join(err, out.Close()) }()
 	storedRow := make([]byte, int(evidence.Width)*2)
 	sampleRow := make([]byte, len(storedRow))
-	var mismatches, low4 int64
 	offset := int64(evidence.StripOffsets[0])
 	for y := uint32(0); y < evidence.Height; y++ {
 		if _, err := in.ReadAt(storedRow, offset); err != nil {
