@@ -46,7 +46,7 @@ type Budget struct {
 // NewBudget creates a positive aggregate live-buffer quota.
 func NewBudget(bytes int64) (*Budget, error) {
 	if bytes <= 0 {
-		return nil, &Error{Op: "budget", Kind: ErrInvalidOptions, Detail: "budget must be positive"}
+		return nil, &Error{Op: opBudget, Kind: ErrInvalidOptions, Detail: "budget must be positive"}
 	}
 	return &Budget{state: bounded.NewBudget(uint64(bytes))}, nil
 }
@@ -57,15 +57,23 @@ func (b *Budget) Stats() (limit, used, peak int64) {
 		return 0, 0, 0
 	}
 	l, u, p := b.state.Stats()
+	//nolint:gosec // budget limit originates from a positive int64, so l, u, and p fit in int64
 	return int64(l), int64(u), int64(p)
 }
 
 func operationAccount(b *Budget, limit int64) (*Budget, *bounded.Account, error) {
+	if limit <= 0 {
+		return nil, nil, &Error{Op: opBudget, Kind: ErrInvalidOptions, Detail: "operation limit must be positive"}
+	}
 	if b == nil {
-		b, _ = NewBudget(limit) // resolved Limits are positive
+		var err error
+		b, err = NewBudget(limit)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if b.state == nil {
-		return nil, nil, &Error{Op: "budget", Kind: ErrInvalidOptions, Detail: "uninitialized Budget"}
+		return nil, nil, &Error{Op: opBudget, Kind: ErrInvalidOptions, Detail: "uninitialized Budget"}
 	}
 	return b, bounded.NewAccount(b.state, uint64(limit)), nil
 }
@@ -78,14 +86,17 @@ type RenderedImage struct {
 	account *bounded.Account
 }
 
+// Close invalidates the rendered image and releases its budget reservation.
 func (r *RenderedImage) Close() error {
 	if r == nil {
 		return nil
 	}
 	r.NRGBA64 = nil
-	return r.account.Close()
+	r.account.Close()
+	return nil
 }
 
+// Close invalidates the RAW image and releases its budget reservation.
 func (r *RawImage) Close() error {
 	if r == nil {
 		return nil
@@ -97,9 +108,11 @@ func (r *RawImage) Close() error {
 		r.owner.release()
 		r.owner = nil
 	}
-	return r.account.Close()
+	r.account.Close()
+	return nil
 }
 
+// Close invalidates the preview and releases its budget reservation.
 func (p *Preview) Close() error {
 	if p == nil {
 		return nil
@@ -111,5 +124,6 @@ func (p *Preview) Close() error {
 		p.owner.release()
 		p.owner = nil
 	}
-	return p.account.Close()
+	p.account.Close()
+	return nil
 }

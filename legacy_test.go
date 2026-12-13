@@ -72,7 +72,7 @@ func TestLegacyBitOrderBufferBoundariesAndEOF(t *testing.T) {
 }
 
 func TestLegacyPrefixesAndEscapeConsumption(t *testing.T) {
-	for high := uint32(0); high < 12; high++ {
+	for high := range uint32(12) {
 		text := strings.Repeat("0", int(high)) + "1"
 		b := testLegacyBits(t, bitString(text), 1)
 		got, err := b.high(4)
@@ -157,8 +157,16 @@ func TestLegacyAdaptiveWidthsAndResidualVectors(t *testing.T) {
 		magnitude uint32
 		small     uint8
 		width     uint8
-	}{{0, 0, 4}, {0, 3, 2}, {63, 0, 4}, {64, 0, 5}, {65535, 0, 14},
-		{65535, 3, 16}, {65536, 0, 4}, {65536, 3, 2}} {
+	}{
+		{0, 0, 4},
+		{0, 3, 2},
+		{63, 0, 4},
+		{64, 0, 5},
+		{65535, 0, 14},
+		{65535, 3, 16},
+		{65536, 0, 4},
+		{65536, 3, 2},
+	} {
 		s := legacyState{magnitude: test.magnitude, small: test.small}
 		if got := s.width(); got != test.width {
 			t.Fatalf("width %+v: %d", test, got)
@@ -210,13 +218,17 @@ func TestLegacyPredictorBranches(t *testing.T) {
 		x, y             int
 		w, n, nw, expect uint16
 	}{
-		{"origin", 0, 0, 0, 0, 0, 0}, {"first 2x2", 1, 1, 0, 0, 0, 0},
-		{"first rows", 2, 1, 80, 0, 0, 80}, {"first columns", 1, 2, 0, 90, 0, 90},
-		{"smooth", 2, 2, 80, 120, 100, 100}, {"threshold equal", 2, 2, 68, 132, 100, 100},
+		{"origin", 0, 0, 0, 0, 0, 0},
+		{"first 2x2", 1, 1, 0, 0, 0, 0},
+		{"first rows", 2, 1, 80, 0, 0, 80},
+		{"first columns", 1, 2, 0, 90, 0, 90},
+		{"smooth", 2, 2, 80, 120, 100, 100},
+		{"threshold equal", 2, 2, 68, 132, 100, 100},
 		{"threshold exceeded", 2, 2, 67, 132, 100, 99},
 		{"reverse straddle", 2, 2, 132, 67, 100, 99},
 		{"reverse smooth odd", 2, 2, 121, 80, 100, 100},
-		{"far west", 2, 2, 140, 120, 100, 140}, {"far north", 2, 2, 120, 140, 100, 140},
+		{"far west", 2, 2, 140, 120, 100, 140},
+		{"far north", 2, 2, 120, 140, 100, 140},
 		{"distance tie", 2, 2, 120, 120, 100, 120},
 		{"northwest equals west", 2, 2, 100, 120, 100, 120},
 		{"northwest equals north", 2, 2, 120, 100, 100, 120},
@@ -261,8 +273,11 @@ func encodeLegacy(pixels []uint16, width, height int) ([]byte, int) {
 			if small[c] < 3 {
 				aux = 2
 			}
+			//nolint:gosec // test encoder mirrors 16-bit magnitude width calculation
 			n := max(2+aux, bits.Len16(uint16(magnitude[c]))-aux)
+			//nolint:gosec // value is non-negative after sign folding above
 			magnitude[c] = uint32(value)
+			//nolint:gosec // value is non-negative after sign folding above
 			high, suffix := uint32(value)>>n, uint32(value)&((1<<n)-1)
 			fmt.Fprintf(&text, "%03b", sign|low)
 			if high < 12 {
@@ -286,13 +301,16 @@ func encodeLegacy(pixels []uint16, width, height int) ([]byte, int) {
 func legacyORF(width, height int, payload []byte) []byte {
 	data := makeTestORF(true)
 	for tag, value := range map[uint16]int{0x100: width, 0x101: height, 0x116: height, 0x117: len(payload) + 7} {
+		//nolint:gosec // small synthetic test geometry and payload length fit in uint32
 		binary.LittleEndian.PutUint32(recordAt(data, 8, tag)[8:], uint32(value))
 	}
 	for tag, value := range map[uint16]int{0x0612: 0, 0x0613: 0, 0x0614: width, 0x0615: height} {
 		r := recordAt(data, 1800, tag)
 		if tag < 0x0614 {
+			//nolint:gosec // small synthetic test crop origin fits in uint16
 			binary.LittleEndian.PutUint16(r[8:], uint16(value))
 		} else {
+			//nolint:gosec // small synthetic test crop dimension fits in uint32
 			binary.LittleEndian.PutUint32(r[8:], uint32(value))
 		}
 	}
@@ -328,7 +346,7 @@ func TestLegacyCompletePlanesAndTrailingPolicy(t *testing.T) {
 				t.Fatalf("shape=%v raw=%+v: %v", shape, raw, err)
 			}
 			b := file.legacyReader(make([]byte, 1))
-			if err := decodeLegacyRows(context.Background(), &b, raw.Pixels, raw.Width, raw.Width, raw.Height); err != nil || b.consumed != uint64(consumed) {
+			if err := decodeLegacyRows(context.Background(), &b, raw.Pixels, raw.Width, raw.Width, raw.Height); err != nil || consumed < 0 || b.consumed != uint64(consumed) {
 				t.Fatalf("stream consumption: %d want=%d: %v", b.consumed, consumed, err)
 			}
 		}
@@ -356,7 +374,7 @@ func TestLegacyCodedColumnsBeyondOutput(t *testing.T) {
 			t.Fatal("coded columns shifted output or row state")
 		}
 	}
-	if b.consumed != uint64(consumed) {
+	if consumed < 0 || b.consumed != uint64(consumed) {
 		t.Fatal("discarded coded columns were not consumed")
 	}
 }
@@ -413,7 +431,7 @@ func TestLegacyRejectsIncompleteFieldsAndInvalidSamples(t *testing.T) {
 	}
 	want := legacyPlane(16, 8)
 	payload, _ := encodeLegacy(want, 16, 8)
-	for length := 0; length < len(payload); length++ {
+	for length := range len(payload) {
 		data := legacyORF(16, 8, payload)
 		binary.LittleEndian.PutUint32(recordAt(data, 8, 0x117)[8:], uint32(7+length))
 		file := openTest(t, data, OpenOptions{})
@@ -431,6 +449,7 @@ func TestLegacyWorkingQuotaOwnershipCancellationAndIO(t *testing.T) {
 	needed := file.plan.outputBytes + legacyBufferBytes + uint64(len(file.metadata.Diagnostics))*64
 	for _, delta := range []int64{-1, 0, 1} {
 		limited := *file
+		//nolint:gosec // small synthetic test buffer size fits in int64
 		limited.limits.WorkingBytes = int64(needed) + delta
 		raw, err := limited.DecodeRaw(context.Background())
 		if delta < 0 {
@@ -490,9 +509,7 @@ func TestLegacyWorkingQuotaOwnershipCancellationAndIO(t *testing.T) {
 	raw.Calibration.Black.Value[0][0] = 0
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 5 {
 				raw, err := file.DecodeRaw(context.Background())
 				if err != nil || !reflect.DeepEqual(raw.Pixels, want) ||
@@ -502,7 +519,7 @@ func TestLegacyWorkingQuotaOwnershipCancellationAndIO(t *testing.T) {
 				}
 				raw.Pixels[0]++
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	for tag := uint16(0x0612); tag <= 0x0615; tag++ {
@@ -529,8 +546,12 @@ func TestLegacyPublicWorkingQuotaAndLazyOpen(t *testing.T) {
 	}
 	required := file.plan.outputBytes + file.plan.scratchBytes + uint64(len(file.metadata.Diagnostics))*64
 	for _, delta := range []int64{-1, 0, 1} {
+		//nolint:gosec // small synthetic test buffer size fits in int64
 		opts := OpenOptions{Limits: Limits{MetadataBytes: 32768, PreviewBytes: 1, WorkingBytes: int64(required) + delta}}
-		opts.Budget, _ = NewBudget(1 << 30)
+		opts.Budget, err = NewBudget(1 << 30)
+		if err != nil {
+			t.Fatal(err)
+		}
 		file, err := Open(context.Background(), reader, int64(len(data)), opts)
 		if err != nil || file.Capabilities().Raw.Available != (delta >= 0) {
 			t.Fatalf("public working-quota capability boundary: %v", err)
@@ -627,7 +648,7 @@ func FuzzLegacyRoundTrip(f *testing.F) {
 		b := testLegacyBits(t, payload, 7)
 		got := make([]uint16, len(want))
 		if err := decodeLegacyRows(context.Background(), b, got, width, width, height); err != nil ||
-			!reflect.DeepEqual(got, want) || b.consumed != uint64(consumed) {
+			!reflect.DeepEqual(got, want) || consumed < 0 || b.consumed != uint64(consumed) {
 			t.Fatalf("round-trip values or bit consumption: %v", err)
 		}
 	})

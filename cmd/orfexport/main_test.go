@@ -17,10 +17,14 @@ import (
 )
 
 func TestArgumentsAndFailures(t *testing.T) {
-	for _, args := range [][]string{nil, {"-unknown"}, {"-format", "bad", "-output", "x", "x.orf"},
+	for _, args := range [][]string{
+		nil,
+		{"-unknown"},
+		{"-format", "bad", "-output", "x", "x.orf"},
 		{"-format", "raw", "-output", "x", "-exposure", "1", "x.orf"},
 		{"-format", "preview", "-output", "x", "-allow-estimated-white", "x.orf"},
-		{"-format", "raw", "-output", "x", "-preserve-orientation", "x.orf"}} {
+		{"-format", "raw", "-output", "x", "-preserve-orientation", "x.orf"},
+	} {
 		var stderr bytes.Buffer
 		if code := run(context.Background(), args, &stderr); code != 2 || stderr.Len() == 0 {
 			t.Fatalf("arguments %v: code %d, stderr %q", args, code, stderr.String())
@@ -32,7 +36,7 @@ func TestArgumentsAndFailures(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.orf")
-	if err := os.WriteFile(path, []byte("not an ORF"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("not an ORF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, input := range []string{path, filepath.Join(dir, "missing.orf")} {
@@ -93,6 +97,7 @@ func TestAtomicNoReplacePublication(t *testing.T) {
 	if err := publish(context.Background(), output, write); !errors.Is(err, os.ErrExist) {
 		t.Fatal("existing output not protected", err)
 	}
+	//nolint:gosec // test reads output written inside t.TempDir()
 	got, err := os.ReadFile(output)
 	if err != nil || string(got) != "complete" {
 		t.Fatal("existing output changed")

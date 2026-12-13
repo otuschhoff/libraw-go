@@ -33,15 +33,18 @@ func uintEntry(tag uint16, typ tiff.Type, values ...uint32) testEntry {
 	data := make([]byte, len(values)*size)
 	for i, value := range values {
 		if size == 2 {
+			//nolint:gosec // synthetic test TIFF SHORT values fit in uint16
 			binary.LittleEndian.PutUint16(data[i*size:], uint16(value))
 		} else {
 			binary.LittleEndian.PutUint32(data[i*size:], value)
 		}
 	}
+	//nolint:gosec // small synthetic test slice length fits in uint32
 	return testEntry{tag: tag, typ: typ, count: uint32(len(values)), data: data}
 }
 
 func textEntry(tag uint16, value string) testEntry {
+	//nolint:gosec // short synthetic test ASCII string fits in uint32
 	return testEntry{tag: tag, typ: tiff.ASCII, count: uint32(len(value) + 1), data: append([]byte(value), 0)}
 }
 
@@ -50,18 +53,23 @@ type orfBuilder struct {
 	free int
 }
 
+//nolint:unparam // next parameter allows constructing chained IFDs in tests
 func (b *orfBuilder) directory(at, base int, entries []testEntry, next uint32, classic bool) {
+	//nolint:gosec // small synthetic test IFD entry count fits in uint16
 	binary.LittleEndian.PutUint16(b.data[at:], uint16(len(entries)))
 	for i, entry := range entries {
 		record := b.data[at+2+i*12 : at+14+i*12]
 		binary.LittleEndian.PutUint16(record, entry.tag)
 		binary.LittleEndian.PutUint16(record[2:], uint16(entry.typ))
 		binary.LittleEndian.PutUint32(record[4:], entry.count)
-		if entry.at != 0 {
+		switch {
+		case entry.at != 0:
+			//nolint:gosec // synthetic test base offset fits in uint32
 			binary.LittleEndian.PutUint32(record[8:], entry.at-uint32(base))
-		} else if len(entry.data) <= 4 {
+		case len(entry.data) <= 4:
 			copy(record[8:], entry.data)
-		} else {
+		default:
+			//nolint:gosec // synthetic test relative offset fits in uint32
 			binary.LittleEndian.PutUint32(record[8:], uint32(b.free-base))
 			copy(b.data[b.free:], entry.data)
 			b.free += len(entry.data)
@@ -115,14 +123,18 @@ func makeTestORF(modern bool) []byte {
 		tag     uint16
 		at      int
 		entries []testEntry
-	}{{0x2010, 1400, []testEntry{textEntry(0x0100, id)}},
+	}{
+		{0x2010, 1400, []testEntry{textEntry(0x0100, id)}},
 		{0x2020, 1500, []testEntry{uintEntry(0x0100, tiff.Long, 0), drive}},
-		{0x2040, 1800, ip}}
+		{0x2040, 1800, ip},
+	}
 	root := []testEntry{uintEntry(0x0200, tiff.Long, 0, 0, 0)}
 	for _, child := range children {
 		if modern {
+			//nolint:gosec // synthetic test subdirectory offset fits in uint32
 			root = append(root, uintEntry(child.tag, tiff.IFDType, uint32(child.at-base)))
 		} else {
+			//nolint:gosec // synthetic test subdirectory size and offset fit in uint32
 			root = append(root, testEntry{tag: child.tag, typ: tiff.Undefined, count: uint32(len(child.entries) * 12), at: uint32(child.at)})
 		}
 		b.directory(child.at, base, child.entries, 0, false)
@@ -148,7 +160,11 @@ func openTest(t *testing.T, data []byte, opts OpenOptions) *File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { file.Close() })
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return file
 }
 
@@ -228,7 +244,10 @@ func TestORFMalformedGraphsAndLimits(t *testing.T) {
 		{"old incorrect size", func(b []byte) { r := recordAt(b, 1032, 0x2010); binary.LittleEndian.PutUint32(r[4:], 11) }, OpenOptions{}, ErrCorrupt},
 		{"MakerNote root extent", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 512, 0x927c)[4:], 32) }, OpenOptions{}, ErrCorrupt},
 		{"crop bounds", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 1800, 0x0614)[8:], 16) }, OpenOptions{}, ErrCorrupt},
-		{"strip truncated", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 8, 0x111)[8:], uint32(len(b)-128)) }, OpenOptions{}, ErrTruncated},
+		{"strip truncated", func(b []byte) {
+			//nolint:gosec // synthetic test buffer length fits in uint32
+			binary.LittleEndian.PutUint32(recordAt(b, 8, 0x111)[8:], uint32(len(b)-128))
+		}, OpenOptions{}, ErrTruncated},
 		{"strip zero bytes", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 8, 0x117)[8:], 0) }, OpenOptions{}, ErrCorrupt},
 		{"strip row coverage", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 8, 0x116)[8:], 1) }, OpenOptions{}, ErrCorrupt},
 		{"zero rows", func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 8, 0x116)[8:], 0) }, OpenOptions{}, ErrCorrupt},
@@ -328,9 +347,11 @@ func withPreviews(t testing.TB) ([]byte, []byte, []byte) {
 	b := orfBuilder{data: data, free: 5000}
 	b.directory(1500, 1024, []testEntry{
 		uintEntry(0x0100, tiff.Long, 1), uintEntry(0x0101, tiff.Long, 11000-1024),
+		//nolint:gosec // small synthetic test JPEG length fits in uint32
 		uintEntry(0x0102, tiff.Long, uint32(len(large))), uintEntry(0x0600, tiff.Short, 0, 0, 0),
 	}, 0, false)
 	b.directory(256, 0, []testEntry{
+		//nolint:gosec // small synthetic test JPEG length fits in uint32
 		uintEntry(0x201, tiff.Long, 10000), uintEntry(0x202, tiff.Long, uint32(len(small))),
 		uintEntry(0x112, tiff.Short, 8),
 	}, 0, true)
@@ -356,9 +377,7 @@ func TestPreviewSelectionBytesOwnershipAndConcurrency(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 10 {
 				got, err := f.Preview(context.Background())
 				if err != nil || !bytes.Equal(got.JPEG, large) {
@@ -367,7 +386,7 @@ func TestPreviewSelectionBytesOwnershipAndConcurrency(t *testing.T) {
 				m := f.Metadata().Clone()
 				m.Diagnostics[0].Message = "private"
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	data[11000] = 0 // This violates input immutability, solely to construct another File.
@@ -392,6 +411,7 @@ func TestPreviewLimitsCancellationAndIO(t *testing.T) {
 	if p, err := f.DecodeRaw(ctx); p != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("decode cancellation lost: %v", err)
 	}
+	//nolint:staticcheck // SA1012: explicitly verifies nil context is rejected
 	if _, err := f.Preview(nil); !errors.Is(err, ErrInvalidOptions) {
 		t.Fatalf("nil context: %v", err)
 	}

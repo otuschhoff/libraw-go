@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 func TestDigestAndDownload(t *testing.T) {
 	payload := []byte("hash-checked fixture\n")
 	path := filepath.Join(t.TempDir(), "payload")
-	if err := os.WriteFile(path, payload, 0600); err != nil {
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want, err := digest(path)
@@ -74,7 +74,7 @@ func TestDigestAndDownload(t *testing.T) {
 			if err := download(server.URL, target, want.SHA256); err != nil {
 				t.Fatalf("verified cache required network: %v", err)
 			}
-			if err := os.WriteFile(target, []byte("corrupt cache"), 0600); err != nil {
+			if err := os.WriteFile(target, []byte("corrupt cache"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := download(server.URL, target, want.SHA256); err == nil {
@@ -89,7 +89,7 @@ func TestDeterministicCompression(t *testing.T) {
 	var first []byte
 	for pass := 0; pass < 2; pass++ {
 		path := filepath.Join(t.TempDir(), "samples.u16le")
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := compress(path); err != nil {
@@ -134,9 +134,15 @@ func syntheticORF() []byte {
 		value uint32
 	}
 	entries := []entry{
-		{0x100, 4, 1, 2}, {0x101, 4, 1, 4}, {0x102, 3, 1, 16},
-		{0x103, 3, 1, 1}, {0x106, 3, 1, 1}, {0x111, 4, 1, 300},
-		{0x116, 4, 1, 4}, {0x117, 4, 1, 16}, {0x8769, 4, 1, 180},
+		{0x100, 4, 1, 2},
+		{0x101, 4, 1, 4},
+		{0x102, 3, 1, 16},
+		{0x103, 3, 1, 1},
+		{0x106, 3, 1, 1},
+		{0x111, 4, 1, 300},
+		{0x116, 4, 1, 4},
+		{0x117, 4, 1, 16},
+		{0x8769, 4, 1, 180},
 	}
 	binary.LittleEndian.PutUint16(data[8:], uint16(len(entries)))
 	for i, entry := range entries {
@@ -162,7 +168,7 @@ func TestInspectAndWordEvidence(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "input.orf")
 	data := syntheticORF()
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	evidence, err := inspect(path)
@@ -178,7 +184,7 @@ func TestInspectAndWordEvidence(t *testing.T) {
 		binary.LittleEndian.PutUint16(samples[i*2:], uint16(i))
 	}
 	samplePath := filepath.Join(directory, "samples")
-	if err := os.WriteFile(samplePath, samples, 0600); err != nil {
+	if err := os.WriteFile(samplePath, samples, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	count, low4, err := compareWords(path, samplePath, evidence, 4)
@@ -186,7 +192,7 @@ func TestInspectAndWordEvidence(t *testing.T) {
 		t.Fatalf("word comparison: mismatches %d, low4 %d, error %v", count, low4, err)
 	}
 	samples[0] = 1
-	if err := os.WriteFile(samplePath, samples, 0600); err != nil {
+	if err := os.WriteFile(samplePath, samples, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	count, _, err = compareWords(path, samplePath, evidence, 4)
@@ -215,7 +221,7 @@ func TestInspectRejectsMalformed(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "bad.orf")
-			if err := os.WriteFile(path, test.mutate(syntheticORF()), 0600); err != nil {
+			if err := os.WriteFile(path, test.mutate(syntheticORF()), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := inspect(path); err == nil {
@@ -291,8 +297,13 @@ func TestExifVersionAndCanonicalization(t *testing.T) {
 
 func TestCommandArgumentValidation(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"unknown"}, {"fetch", "unexpected"}, {"build", "unexpected"},
-		{"verify", "unexpected"}, {"reproduce", "unexpected"}, {"generate"},
+		nil,
+		{"unknown"},
+		{"fetch", "unexpected"},
+		{"build", "unexpected"},
+		{"verify", "unexpected"},
+		{"reproduce", "unexpected"},
+		{"generate"},
 	} {
 		if err := run(args); err == nil {
 			t.Fatalf("invalid command accepted: %v", args)
@@ -303,7 +314,7 @@ func TestCommandArgumentValidation(t *testing.T) {
 func TestArchiveExtraction(t *testing.T) {
 	// extract uses the pinned cache path, so give each test a unique archive
 	// filename and remove only that file afterward.
-	if err := os.MkdirAll(cache, 0755); err != nil {
+	if err := os.MkdirAll(cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -326,12 +337,14 @@ func TestArchiveExtraction(t *testing.T) {
 			t.Cleanup(func() { os.Remove(file.Name()) })
 			gz := gzip.NewWriter(file)
 			writer := tar.NewWriter(gz)
-			header := &tar.Header{Name: test.path, Mode: 0644, Typeflag: test.typ}
+			header := &tar.Header{Name: test.path, Mode: 0o644, Typeflag: test.typ}
 			if test.typ == tar.TypeReg {
 				header.Size = 3
 			} else if test.typ == tar.TypeXGlobalHeader {
-				header = &tar.Header{Typeflag: tar.TypeXGlobalHeader,
-					PAXRecords: map[string]string{"comment": "pinned source archive"}}
+				header = &tar.Header{
+					Typeflag:   tar.TypeXGlobalHeader,
+					PAXRecords: map[string]string{"comment": "pinned source archive"},
+				}
 			} else {
 				header.Linkname = "/outside"
 			}
@@ -344,7 +357,7 @@ func TestArchiveExtraction(t *testing.T) {
 				}
 			}
 			if test.typ == tar.TypeXGlobalHeader {
-				if err := writer.WriteHeader(&tar.Header{Name: "pinned/file", Mode: 0644, Size: 3}); err != nil {
+				if err := writer.WriteHeader(&tar.Header{Name: "pinned/file", Mode: 0o644, Size: 3}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := writer.Write([]byte("abc")); err != nil {

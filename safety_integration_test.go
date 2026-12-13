@@ -21,11 +21,12 @@ func TestReferenceCooperativeCancellation(t *testing.T) {
 	}
 	for _, fixture := range manifest.Fixtures {
 		t.Run(fixture.ID, func(t *testing.T) {
+			//nolint:gosec // integration test opens verified local fixture ORF
 			input, err := os.Open(filepath.Join(dir, fixture.ID+".orf"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer input.Close()
+			defer mustClose(t, input)
 			info, err := input.Stat()
 			if err != nil {
 				t.Fatal(err)
@@ -34,7 +35,7 @@ func TestReferenceCooperativeCancellation(t *testing.T) {
 			cancelDuring(t, 20, func(ctx context.Context) error {
 				file, err := Open(ctx, input, info.Size(), OpenOptions{Budget: budget})
 				if file != nil {
-					file.Close()
+					mustClose(t, file)
 					return errors.New("partial File returned")
 				}
 				return err
@@ -46,12 +47,12 @@ func TestReferenceCooperativeCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer file.Close()
+			defer mustClose(t, file)
 			base := budgetUsed(budget)
 			cancelDuring(t, 50, func(ctx context.Context) error {
 				raw, err := file.DecodeRaw(ctx)
 				if raw != nil {
-					raw.Close()
+					mustClose(t, raw)
 					return errors.New("partial RAW returned")
 				}
 				return err
@@ -63,12 +64,12 @@ func TestReferenceCooperativeCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer raw.Close()
+			defer mustClose(t, raw)
 			base = budgetUsed(budget)
 			cancelDuring(t, 50, func(ctx context.Context) error {
 				out, err := Render(ctx, raw, RenderOptions{AllowEstimatedWhite: true})
 				if out != nil {
-					out.Close()
+					mustClose(t, out)
 					return errors.New("partial rendered image returned")
 				}
 				return err

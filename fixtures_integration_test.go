@@ -40,11 +40,16 @@ func TestReferenceFixtureMetadataAndPreviews(t *testing.T) {
 	}
 	for _, fixture := range manifest.Fixtures {
 		t.Run(fixture.ID, func(t *testing.T) {
+			//nolint:gosec // integration test opens verified local fixture ORF
 			input, err := os.Open(filepath.Join(dir, fixture.ID+".orf"))
 			if err != nil {
 				t.Fatalf("required fixture missing; run reference fetch: %v", err)
 			}
-			defer input.Close()
+			t.Cleanup(func() {
+				if err := input.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			info, err := input.Stat()
 			if err != nil {
 				t.Fatal(err)
@@ -82,9 +87,10 @@ func TestReferenceFixtureMetadataAndPreviews(t *testing.T) {
 			}
 			word := strings.Contains(fixture.Layout, "word16")
 			rawStart := int64(655360)
-			if fixture.ID == "olympus-e-1-1800" {
+			switch fixture.ID {
+			case "olympus-e-1-1800":
 				rawStart = 344064
-			} else if fixture.ID == "olympus-e-400-2151" {
+			case "olympus-e-400-2151":
 				rawStart = 650752
 			}
 			spy := &fixtureReader{input: input, rawStart: rawStart, allowPrefix: !word}
@@ -183,6 +189,7 @@ func TestReferenceFixtureMetadataAndPreviews(t *testing.T) {
 
 func readJSON(t testing.TB, path string, out any) {
 	t.Helper()
+	//nolint:gosec // integration test reads committed repository fixture JSON
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +223,8 @@ type fixtureReader struct {
 
 func (r *fixtureReader) ReadAt(data []byte, offset int64) (int, error) {
 	r.bytes += int64(len(data))
-	if offset+int64(len(data)) > r.rawStart && !(r.allowPrefix && offset == r.rawStart && len(data) == 7) {
+	allowedPrefix := r.allowPrefix && offset == r.rawStart && len(data) == 7
+	if offset+int64(len(data)) > r.rawStart && !allowedPrefix {
 		r.err = fmt.Errorf("unexpected raw read offset=%d length=%d", offset, len(data))
 		return 0, r.err
 	}

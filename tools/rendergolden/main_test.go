@@ -20,18 +20,23 @@ import (
 )
 
 func TestCertificationCannotPassWithOnePhotoOrCopies(t *testing.T) {
-	var cases []renderCase
-	for i, model := range []string{"E-1", "E-400", "E-410", "E-510"} {
-		cases = append(cases, renderCase{ID: model, ArchiveID: i + 1,
+	models := []string{"E-1", "E-400", "E-410", "E-510"}
+	cases := make([]renderCase, 0, len(models))
+	for i, model := range models {
+		cases = append(cases, renderCase{
+			ID: model, ArchiveID: i + 1,
 			InputSHA256: strings.Repeat(string(rune('a'+i)), 64), Metadata: libraw.Metadata{
 				NormalizedModel: model, CameraID: libraw.Value[string]{Value: model},
 				CaptureMode: libraw.Value[string]{Value: "same-mode"},
-			}})
+			},
+		})
 	}
 	if err := certification(cases); err == nil || !strings.Contains(err.Error(), "BLOCKED") {
 		t.Fatal("one photo per target silently certified", err)
 	}
-	copies := append(append([]renderCase{}, cases...), cases...)
+	copies := make([]renderCase, 0, len(cases)*2)
+	copies = append(copies, cases...)
+	copies = append(copies, cases...)
 	if err := certification(copies); err == nil {
 		t.Fatal("copies counted as independent inputs")
 	}
@@ -49,6 +54,9 @@ func TestCertificationCannotPassWithOnePhotoOrCopies(t *testing.T) {
 	}
 	if err := certification(copies); err != nil {
 		t.Fatal("two distinct originals per mode rejected", err)
+	}
+	if len(copies) == 0 {
+		t.Fatal("expected non-empty copies")
 	}
 	copies[0].Metadata.CaptureMode.Value = "another-mode"
 	if err := certification(copies); err == nil {
@@ -99,7 +107,7 @@ func TestCommittedProvenanceAndBlockedCertification(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "index.json"), data, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "index.json"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := verify(dir); err == nil {
@@ -121,7 +129,7 @@ func TestGenerationFailsWithoutPublishingOrOverwriting(t *testing.T) {
 		}
 	}
 	input := filepath.Join(dir, "not-orf")
-	if err := os.WriteFile(input, []byte("not an ORF"), 0600); err != nil {
+	if err := os.WriteFile(input, []byte("not an ORF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "must-not-exist.png")
@@ -153,6 +161,7 @@ func TestPNGVerificationRejectsDriftAndEightBitOutput(t *testing.T) {
 	}
 	write := func(img image.Image) {
 		t.Helper()
+		//nolint:gosec // test writes PNG inside t.TempDir()
 		file, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)
@@ -185,13 +194,19 @@ func TestPNGVerificationRejectsDriftAndEightBitOutput(t *testing.T) {
 		}
 	}
 	write(image.NewNRGBA(image.Rect(0, 0, 2, 2)))
-	item.PNGSHA256, item.PNGBytes, _ = digest(path)
+	item.PNGSHA256, item.PNGBytes, err = digest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := verifyPNG(path, item); err == nil {
 		t.Fatal("8-bit PNG accepted as 16-bit regression")
 	}
 	rgb.SetNRGBA64(0, 0, color.NRGBA64{R: 123, A: 1})
 	write(rgb)
-	item.PNGSHA256, item.PNGBytes, _ = digest(path)
+	item.PNGSHA256, item.PNGBytes, err = digest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := verifyPNG(path, item); err == nil {
 		t.Fatal("nonopaque regression accepted")
 	}

@@ -1,0 +1,72 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  tests: true
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/otuschhoff/libraw-go
+
+linters:
+  default: none
+  enable:
+    - bidichk
+    - copyloopvar
+    - depguard
+    - errcheck
+    - errorlint
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - gochecknoinits
+    - gocritic
+    - gomoddirectives
+    - gosec
+    - govet
+    - ineffassign
+    - makezero
+    - nilerr
+    - nilnesserr
+    - nolintlint
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    depguard:
+      rules:
+        portable:
+          # Production and offline tests intentionally use only stdlib and
+          # this module; the native reference tool is a separate module.
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/otuschhoff/libraw-go
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # Layout changes require allocation measurements.
+        - shadow # Short-lived err variables follow the existing guard style.
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    # Do not hide unchecked errors or security warnings behind default presets.
+    presets: []
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

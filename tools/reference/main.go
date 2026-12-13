@@ -25,9 +25,11 @@ import (
 	"time"
 )
 
-const cache = ".cache/reference"
-const fixtureCache = ".cache/fixtures"
-const goldenDir = "testdata/reference"
+const (
+	cache        = ".cache/reference"
+	fixtureCache = ".cache/fixtures"
+	goldenDir    = "testdata/reference"
+)
 
 type source struct {
 	Version             string   `json:"version"`
@@ -311,7 +313,7 @@ func writeJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return os.WriteFile(path, data, 0o644)
 }
 
 func digest(path string) (artifact, error) {
@@ -349,7 +351,7 @@ func download(url, path, want string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 5 * time.Minute}
@@ -422,7 +424,7 @@ func extract(src source, destination string) error {
 		path := filepath.Join(destination, name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0755); err != nil {
+			if err := os.MkdirAll(path, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
@@ -430,12 +432,12 @@ func extract(src source, destination string) error {
 			if header.Size < 0 || total > 256<<20 {
 				return errors.New("archive exceeds extraction budget")
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}
-			mode := os.FileMode(0644)
-			if header.Mode&0111 != 0 {
-				mode = 0755
+			mode := os.FileMode(0o644)
+			if header.Mode&0o111 != 0 {
+				mode = 0o755
 			}
 			out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 			if err != nil {
@@ -472,7 +474,7 @@ func command(directory, name string, args ...string) ([]byte, error) {
 }
 
 func build(pins lock) error {
-	if err := os.MkdirAll(cache, 0755); err != nil {
+	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return err
 	}
 	temp, err := os.MkdirTemp(cache, "build-")
@@ -497,7 +499,7 @@ func build(pins lock) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(cache, "configure.log"), output, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(cache, "configure.log"), output, 0o644); err != nil {
 		return err
 	}
 	fmt.Println("building pinned static LibRaw")
@@ -505,7 +507,7 @@ func build(pins lock) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(cache, "build.log"), output, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(cache, "build.log"), output, 0o644); err != nil {
 		return err
 	}
 	target, err := filepath.Abs(filepath.Join(temp, "reference-export"))
@@ -604,7 +606,7 @@ func generate(pins lock, corpus manifest, output string) (index, error) {
 			return results, err
 		}
 	}
-	if err := os.Mkdir(output, 0755); err != nil {
+	if err := os.Mkdir(output, 0o755); err != nil {
 		return results, fmt.Errorf("output must be a new directory: %w", err)
 	}
 	for _, f := range corpus.Fixtures {
@@ -635,8 +637,10 @@ func generate(pins lock, corpus manifest, output string) (index, error) {
 		if native.SampleCount <= 0 || rawArtifact.Bytes != native.SampleCount*2 {
 			return results, fmt.Errorf("%s: reference sample count mismatch", f.ID)
 		}
-		result := fixtureResult{InputSHA256: f.SHA256, SamplesSHA256: rawArtifact.SHA256,
-			SampleCount: native.SampleCount, Artifacts: map[string]artifact{}}
+		result := fixtureResult{
+			InputSHA256: f.SHA256, SamplesSHA256: rawArtifact.SHA256,
+			SampleCount: native.SampleCount, Artifacts: map[string]artifact{},
+		}
 		if f.Layout == "olympus-word16le-high12" {
 			mismatches, low4, err := compareWords(inputPath(f), path, evidence, native.LoadFlags)
 			if err != nil {
@@ -700,7 +704,7 @@ func compress(path string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(path+".gz", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	out, err := os.OpenFile(path+".gz", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -720,7 +724,8 @@ func compress(path string) error {
 }
 
 func exifMetadata(script, input, version string) (map[string]any, error) {
-	args := []string{script, "-j", "-n", "-G1:4", "-a", "-s",
+	args := []string{
+		script, "-j", "-n", "-G1:4", "-a", "-s",
 		"-Validate", "-Warning", "-Error",
 		"-ExifToolVersion", "-Make", "-Model", "-Software", "-FirmwareVersion",
 		"-ImageWidth", "-ImageHeight", "-BitsPerSample", "-Compression",
@@ -729,7 +734,8 @@ func exifMetadata(script, input, version string) (map[string]any, error) {
 		"-CropLeft", "-CropTop", "-CropWidth", "-CropHeight", "-SensorCalibration",
 		"-ColorMatrix", "-ColorMatrix2", "-RawDevColorSpace", "-SpecialMode",
 		"-ExposureTime", "-FNumber", "-ISO", "-FocalLength", "-DriveMode",
-		"-PreviewImageStart", "-PreviewImageLength", "-ThumbnailOffset", "-ThumbnailLength", input}
+		"-PreviewImageStart", "-PreviewImageLength", "-ThumbnailOffset", "-ThumbnailLength", input,
+	}
 	data, err := command(".", "perl", args...)
 	if err != nil {
 		return nil, err
@@ -895,8 +901,10 @@ func inspect(path string) (layoutEvidence, error) {
 			if _, exists := tags[id]; exists {
 				return nil, 0, fmt.Errorf("duplicate evidence tag 0x%04x", id)
 			}
-			tags[id] = tag{binary.LittleEndian.Uint16(entry[2:]), binary.LittleEndian.Uint32(entry[4:]),
-				entry[8:12], binary.LittleEndian.Uint32(entry[8:])}
+			tags[id] = tag{
+				binary.LittleEndian.Uint16(entry[2:]), binary.LittleEndian.Uint32(entry[4:]),
+				entry[8:12], binary.LittleEndian.Uint32(entry[8:]),
+			}
 		}
 		return tags, count, nil
 	}

@@ -50,7 +50,7 @@ func TestByteOrdersInlineAndOffsetBases(t *testing.T) {
 			for _, base := range []int{0, 40} {
 				for _, count := range []uint32{1, 2, 3} {
 					values := make([]byte, count*2)
-					for i := uint32(0); i < count; i++ {
+					for i := range count {
 						order.PutUint16(values[i*2:], uint16(100+i))
 					}
 					reader := parser(t, oneIFD(order, Short, count, values, base), order, 16, 4096)
@@ -69,12 +69,12 @@ func TestByteOrdersInlineAndOffsetBases(t *testing.T) {
 					if e.Tag != 0x1234 || e.Offset != wantOffset {
 						t.Fatalf("entry context: %+v", e)
 					}
-					for i := uint32(0); i < count; i++ {
+					for i := range count {
 						if got, err := e.Uint(i); err != nil || got != uint64(100+i) {
 							t.Fatalf("unsigned value %d: %d, %v", i, got, err)
 						}
 					}
-					if _, err := e.Uint(count); !errors.Is(err, fault.Corrupt) {
+					if _, err := e.Uint(count); !errors.Is(err, fault.ErrCorrupt) {
 						t.Fatalf("index beyond count accepted: %v", err)
 					}
 				}
@@ -143,7 +143,7 @@ func TestMultipleRecordsAndErrorLocations(t *testing.T) {
 	p = parser(t, data, order, 2, 4096)
 	ifd, err = p.ReadIFD(8, 0)
 	var typed *fault.Error
-	if ifd != nil || !errors.Is(err, fault.Truncated) || !errors.As(err, &typed) ||
+	if ifd != nil || !errors.Is(err, fault.ErrTruncated) || !errors.As(err, &typed) ||
 		typed.Tag == nil || *typed.Tag != 0x100 || typed.IFD == nil || *typed.IFD != 8 {
 		t.Fatalf("tag/IFD failure context missing: %+v, %v", ifd, err)
 	}
@@ -175,10 +175,13 @@ func TestNumericTypes(t *testing.T) {
 			value := make([]byte, size)
 			switch size {
 			case 1:
+				//nolint:gosec // test fixture encodes exact 8-bit bit pattern
 				value[0] = byte(test.bits)
 			case 2:
+				//nolint:gosec // test fixture encodes exact 16-bit bit pattern
 				order.PutUint16(value, uint16(test.bits))
 			case 4:
+				//nolint:gosec // test fixture encodes exact 32-bit bit pattern
 				order.PutUint32(value, uint32(test.bits))
 			case 8:
 				order.PutUint64(value, test.bits)
@@ -194,14 +197,14 @@ func TestNumericTypes(t *testing.T) {
 				if got, err := e.Uint(0); err != nil || got != test.wantU {
 					t.Fatalf("%v unsigned type %d: %d, %v", order, test.typ, got, err)
 				}
-				if _, err := e.Int(0); !errors.Is(err, fault.Corrupt) {
+				if _, err := e.Int(0); !errors.Is(err, fault.ErrCorrupt) {
 					t.Fatal("unsigned silently converted to signed")
 				}
 			case SByte, SShort, SLong:
 				if got, err := e.Int(0); err != nil || got != test.wantI {
 					t.Fatalf("%v signed type %d: %d, %v", order, test.typ, got, err)
 				}
-				if _, err := e.Uint(0); !errors.Is(err, fault.Corrupt) {
+				if _, err := e.Uint(0); !errors.Is(err, fault.ErrCorrupt) {
 					t.Fatal("signed silently converted to unsigned")
 				}
 			default:
@@ -245,7 +248,7 @@ func TestRationalsAndNonfinite(t *testing.T) {
 			for i := 4; i < 8; i++ {
 				e.Data[i] = 0
 			}
-			if _, err := e.Real(0); !errors.Is(err, fault.Corrupt) {
+			if _, err := e.Real(0); !errors.Is(err, fault.ErrCorrupt) {
 				t.Fatalf("zero denominator: %v", err)
 			}
 		}
@@ -263,7 +266,7 @@ func TestRationalsAndNonfinite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := ifd.Entries[0].Real(0); !errors.Is(err, fault.Corrupt) {
+				if _, err := ifd.Entries[0].Real(0); !errors.Is(err, fault.ErrCorrupt) {
 					t.Fatalf("nonfinite %g accepted: %v", value, err)
 				}
 			}
@@ -273,6 +276,7 @@ func TestRationalsAndNonfinite(t *testing.T) {
 
 func TestASCIIAndUndefined(t *testing.T) {
 	for _, value := range [][]byte{[]byte(" A \x00"), []byte("hello\x00\x00"), {0}} {
+		//nolint:gosec // small fixed test slice lengths fit in uint32
 		p := parser(t, oneIFD(binary.LittleEndian, ASCII, uint32(len(value)), value, 0), binary.LittleEndian, 10, 4096)
 		ifd, err := p.ReadIFD(8, 0)
 		if err != nil {
@@ -284,12 +288,13 @@ func TestASCIIAndUndefined(t *testing.T) {
 		}
 	}
 	for _, value := range [][]byte{{'x'}, {0xff, 0}} {
+		//nolint:gosec // small fixed test slice lengths fit in uint32
 		p := parser(t, oneIFD(binary.BigEndian, ASCII, uint32(len(value)), value, 0), binary.BigEndian, 10, 4096)
 		ifd, err := p.ReadIFD(8, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ifd.Entries[0].Text(); !errors.Is(err, fault.Corrupt) {
+		if _, err := ifd.Entries[0].Text(); !errors.Is(err, fault.ErrCorrupt) {
 			t.Fatalf("invalid text accepted: %v", err)
 		}
 	}
@@ -308,7 +313,7 @@ func TestASCIIAndUndefined(t *testing.T) {
 		func() error { _, _, err := ifd.Entries[0].Fraction(0); return err },
 		func() error { _, err := ifd.Entries[0].Text(); return err },
 	} {
-		if err := access(); !errors.Is(err, fault.Corrupt) {
+		if err := access(); !errors.Is(err, fault.ErrCorrupt) {
 			t.Fatalf("invalid type conversion accepted: %v", err)
 		}
 	}
@@ -322,7 +327,7 @@ func TestBudgetsAndMalformedIFDs(t *testing.T) {
 		p := parser(t, good, order, 1, budget)
 		ifd, err := p.ReadIFD(8, 0)
 		if budget == 209 {
-			if ifd != nil || !errors.Is(err, fault.Limit) {
+			if ifd != nil || !errors.Is(err, fault.ErrLimit) {
 				t.Fatalf("budget just below threshold: %+v, %v", ifd, err)
 			}
 		} else if err != nil || ifd == nil {
@@ -333,7 +338,7 @@ func TestBudgetsAndMalformedIFDs(t *testing.T) {
 	if _, err := p.ReadIFD(8, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ReadIFD(8, 0); !errors.Is(err, fault.Limit) {
+	if _, err := p.ReadIFD(8, 0); !errors.Is(err, fault.ErrLimit) {
 		t.Fatalf("aggregate budget not enforced: %v", err)
 	}
 	for _, test := range []struct {
@@ -341,17 +346,17 @@ func TestBudgetsAndMalformedIFDs(t *testing.T) {
 		edit func([]byte) []byte
 		kind error
 	}{
-		{"truncated count", func(b []byte) []byte { return b[:9] }, fault.Truncated},
-		{"truncated table", func(b []byte) []byte { return b[:24] }, fault.Truncated},
-		{"too many entries", func(b []byte) []byte { order.PutUint16(b[8:], 2); return b }, fault.Limit},
-		{"unknown type", func(b []byte) []byte { order.PutUint16(b[12:], 99); return b }, fault.Unsupported},
-		{"zero count", func(b []byte) []byte { order.PutUint32(b[14:], 0); return b }, fault.Corrupt},
-		{"huge count", func(b []byte) []byte { order.PutUint32(b[14:], math.MaxUint32); return b }, fault.Limit},
+		{"truncated count", func(b []byte) []byte { return b[:9] }, fault.ErrTruncated},
+		{"truncated table", func(b []byte) []byte { return b[:24] }, fault.ErrTruncated},
+		{"too many entries", func(b []byte) []byte { order.PutUint16(b[8:], 2); return b }, fault.ErrLimit},
+		{"unknown type", func(b []byte) []byte { order.PutUint16(b[12:], 99); return b }, fault.ErrUnsupported},
+		{"zero count", func(b []byte) []byte { order.PutUint32(b[14:], 0); return b }, fault.ErrCorrupt},
+		{"huge count", func(b []byte) []byte { order.PutUint32(b[14:], math.MaxUint32); return b }, fault.ErrLimit},
 		{"outside value", func(b []byte) []byte {
 			order.PutUint32(b[14:], 3)
 			order.PutUint32(b[18:], math.MaxUint32)
 			return b
-		}, fault.Truncated},
+		}, fault.ErrTruncated},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			data := test.edit(bytes.Clone(good))
@@ -375,15 +380,17 @@ func TestParserOptionsAndInvalidEntries(t *testing.T) {
 		entries, bytes uint64
 	}{
 		{nil, binary.LittleEndian, 1, 1},
-		{source, nil, 1, 1}, {source, binary.LittleEndian, 0, 1},
+		{source, nil, 1, 1},
+		{source, binary.LittleEndian, 0, 1},
 		{source, binary.BigEndian, 1, 0},
 	} {
-		if _, err := New(test.source, test.order, test.entries, test.bytes); !errors.Is(err, fault.Options) {
+		if _, err := New(test.source, test.order, test.entries, test.bytes); !errors.Is(err, fault.ErrOptions) {
 			t.Fatalf("invalid parser options: %v", err)
 		}
 	}
 	for _, entry := range []Entry{
-		{}, {Type: Short, Count: 1, Data: []byte{1, 0}},
+		{},
+		{Type: Short, Count: 1, Data: []byte{1, 0}},
 		{Type: Short, Count: 2, Data: []byte{1, 0}, order: binary.LittleEndian},
 	} {
 		if _, err := entry.Uint(0); err == nil {
@@ -400,7 +407,7 @@ func TestParserOptionsAndInvalidEntries(t *testing.T) {
 		}
 	}
 	badText := Entry{Type: ASCII, Count: 1, order: binary.LittleEndian}
-	if _, err := badText.Text(); !errors.Is(err, fault.Corrupt) {
+	if _, err := badText.Text(); !errors.Is(err, fault.ErrCorrupt) {
 		t.Fatalf("truncated text: %v", err)
 	}
 	empty := make([]byte, 6)
@@ -409,7 +416,7 @@ func TestParserOptionsAndInvalidEntries(t *testing.T) {
 	if err != nil || len(ifd.Entries) != 0 || ifd.Next != 0 {
 		t.Fatalf("empty IFD: %+v, %v", ifd, err)
 	}
-	if _, err := p.ReadIFD(0, -1); !errors.Is(err, fault.Corrupt) {
+	if _, err := p.ReadIFD(0, -1); !errors.Is(err, fault.ErrCorrupt) {
 		t.Fatalf("negative base: %v", err)
 	}
 }
@@ -433,7 +440,7 @@ func TestBudgetAllowanceAndPlatformCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reader.ReadIFD(8, 0); !errors.Is(err, fault.Limit) {
+	if _, err := reader.ReadIFD(8, 0); !errors.Is(err, fault.ErrLimit) {
 		t.Fatalf("32-bit TIFF value allocation not rejected: %v", err)
 	}
 }
@@ -465,7 +472,7 @@ func TestParserPreservesIOCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ReadIFD(0, 0); !errors.Is(err, disk) || !errors.Is(err, fault.Truncated) {
+	if _, err := p.ReadIFD(0, 0); !errors.Is(err, disk) || !errors.Is(err, fault.ErrTruncated) {
 		t.Fatalf("wrapped read lost cause: %v", err)
 	}
 	source, err = bounded.New(bytes.NewReader(nil), 100, 100)
@@ -493,18 +500,22 @@ func FuzzReadIFD(f *testing.F) {
 		p := parser(t, data, order, 32, 4096)
 		ifd, err := p.ReadIFD(8, 0)
 		if err != nil {
-			var typed *fault.Error
-			if !errors.As(err, &typed) {
+			if _, ok := errors.AsType[*fault.Error](err); !ok {
 				t.Fatalf("untyped malformed-input error: %v", err)
 			}
 			return
 		}
 		for _, e := range ifd.Entries {
 			// Wrong-type accessors must return errors, not panic.
+			//nolint:errcheck // fuzz test verifies accessors do not panic on mismatched types
 			_, _ = e.Uint(0)
+			//nolint:errcheck // fuzz test verifies accessors do not panic on mismatched types
 			_, _ = e.Int(0)
+			//nolint:errcheck // fuzz test verifies accessors do not panic on mismatched types
 			_, _ = e.Real(0)
+			//nolint:errcheck // fuzz test verifies accessors do not panic on mismatched types
 			_, _, _ = e.Fraction(0)
+			//nolint:errcheck // fuzz test verifies accessors do not panic on mismatched types
 			_, _ = e.Text()
 		}
 	})

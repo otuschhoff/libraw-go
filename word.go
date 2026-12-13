@@ -30,8 +30,11 @@ func (f *File) rawResources() (pixels, rowBytes, diagnostics int, err error) {
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if working > uint64(f.limits.WorkingBytes) {
-		return 0, 0, 0, &Error{Op: "decode raw", Kind: ErrLimitExceeded, Layout: f.plan.layout, Detail: "output plane, codec scratch and diagnostics exceed working buffer quota"}
+	if working > uint64(f.limits.WorkingBytes) { //nolint:gosec // resolved WorkingBytes limit is strictly positive
+		return 0, 0, 0, &Error{
+			Op: opDecodeRaw, Kind: ErrLimitExceeded, Layout: f.plan.layout,
+			Detail: "output plane, codec scratch and diagnostics exceed working buffer quota",
+		}
 	}
 	pixels, err = bounded.Int(f.plan.outputBytes / 2)
 	if err != nil {
@@ -61,35 +64,18 @@ func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return nil, &Error{Op: "decode raw", Cause: err}
+		return nil, &Error{Op: opDecodeRaw, Cause: err}
 	}
 	source := f.source.WithContext(ctx)
 	pixels := make([]uint16, count)
 	row := make([]byte, rowBytes)
 	for _, strip := range f.plan.strips {
-		for y := uint64(0); y < strip.rows; y++ {
-			if err := ctx.Err(); err != nil {
-				return nil, &Error{Op: "decode raw", Cause: err, Layout: f.plan.layout}
-			}
-			offset := strip.offset + int64(y*f.plan.rowBytes)
-			if err := source.ReadAt(row, offset); err != nil {
-				position := offset
-				return nil, &Error{Op: "decode raw row", Cause: err, Offset: &position, Layout: f.plan.layout}
-			}
-			start := int((strip.row + y) * uint64(f.plan.width))
-			output := pixels[start : start+f.plan.width]
-			for x := range output {
-				if x&255 == 0 {
-					if err := ctx.Err(); err != nil {
-						return nil, &Error{Op: "decode raw", Cause: err}
-					}
-				}
-				output[x] = binary.LittleEndian.Uint16(row[x*2:]) >> f.plan.rightShift
-			}
+		if err := f.decodeWordStrip(ctx, source, strip, row, pixels); err != nil {
+			return nil, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, &Error{Op: "decode raw", Cause: err, Layout: f.plan.layout}
+		return nil, &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
 	}
 	raw := f.rawImage(pixels, diagnosticCount)
 	account.Release(f.plan.scratchBytes)
@@ -98,6 +84,34 @@ func (f *File) decodeWord(ctx context.Context) (*RawImage, error) {
 	raw.owner.retain()
 	success = true
 	return raw, nil
+}
+
+func (f *File) decodeWordStrip(
+	ctx context.Context, source *bounded.Reader, strip stripPlan, row []byte, pixels []uint16,
+) error {
+	for y := range strip.rows {
+		if err := ctx.Err(); err != nil {
+			return &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
+		}
+		//nolint:gosec // strip offset and rowBytes are validated against file size in makePlan
+		offset := strip.offset + int64(y*f.plan.rowBytes)
+		if err := source.ReadAt(row, offset); err != nil {
+			position := offset
+			return &Error{Op: "decode raw row", Cause: err, Offset: &position, Layout: f.plan.layout}
+		}
+		//nolint:gosec // total pixel count is validated by bounded.Int in rawResources
+		start := int((strip.row + y) * uint64(f.plan.width))
+		output := pixels[start : start+f.plan.width]
+		for x := range output {
+			if x&cancelCheckMask == 0 {
+				if err := ctx.Err(); err != nil {
+					return &Error{Op: opDecodeRaw, Cause: err}
+				}
+			}
+			output[x] = binary.LittleEndian.Uint16(row[x*2:]) >> f.plan.rightShift
+		}
+	}
+	return nil
 }
 
 func (f *File) reserveRaw() (*bounded.Account, error) {
@@ -121,7 +135,11 @@ func (f *File) rawImage(pixels []uint16, diagnosticCount int) *RawImage {
 	diagnostics := make([]Diagnostic, diagnosticCount)
 	copy(diagnostics, m.Diagnostics)
 	if !m.Geometry.ActiveArea.Present() {
-		diagnostics[len(diagnostics)-1] = Diagnostic{Code: "active-area-unavailable", Message: "no verified active crop; all decoded sensor pixels are retained", Source: "raw geometry"}
+		diagnostics[len(diagnostics)-1] = Diagnostic{
+			Code:    "active-area-unavailable",
+			Message: "no verified active crop; all decoded sensor pixels are retained",
+			Source:  "raw geometry",
+		}
 	}
 	return &RawImage{
 		Pixels: pixels, Width: f.plan.width, Height: f.plan.height, Stride: f.plan.width,

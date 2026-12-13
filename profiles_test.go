@@ -14,19 +14,29 @@ import (
 )
 
 func profileTestReader() *tiff.Reader {
-	source, _ := bounded.New(bytes.NewReader(nil), 0, 1)
-	reader, _ := tiff.New(source, binary.LittleEndian, 4096, 16<<20)
+	source, err := bounded.New(bytes.NewReader(nil), 0, 1)
+	if err != nil {
+		panic(err)
+	}
+	reader, err := tiff.New(source, binary.LittleEndian, 4096, 16<<20)
+	if err != nil {
+		panic(err)
+	}
 	return reader
 }
 
 func approvedProfileParsers() []parser {
-	var out []parser
-	for i, model := range []string{"E-1", "E-400", "E-410", "E-510"} {
-		p := parser{reader: profileTestReader(), cameraID: []string{"D4040", "S0009", "S0013", "S0010"}[i],
-			mode: "SpecialMode=0 0 0;DriveMode=0 0 0"}
-		if i == 0 {
+	models := []string{"E-1", "E-400", "E-410", "E-510"}
+	out := make([]parser, 0, len(models))
+	for i, model := range models {
+		p := parser{
+			reader: profileTestReader(), cameraID: []string{"D4040", "S0009", "S0013", "S0010"}[i],
+			mode: "SpecialMode=0 0 0;DriveMode=0 0 0",
+		}
+		switch i {
+		case 0:
 			p.mode = "SpecialMode=0 0 0;DriveMode=0 0"
-		} else if i == 2 {
+		case 2:
 			p.mode = "SpecialMode=2 1 0;DriveMode=1 1 0"
 		}
 		p.metadata.NormalizedMake, p.metadata.NormalizedModel = "Olympus", model
@@ -36,8 +46,10 @@ func approvedProfileParsers() []parser {
 }
 
 func approvedProfilePlan(i int) decodePlan {
-	return decodePlan{width: []int{2624, 3768, 3720, 3720}[i], height: []int{1966, 2840, 2800, 2800}[i],
-		layout: []string{"olympus-word16le-high12", "olympus-word16le-high12", "olympus-legacy-predictive12", "olympus-legacy-predictive12"}[i], bits: 12}
+	return decodePlan{
+		width: []int{2624, 3768, 3720, 3720}[i], height: []int{1966, 2840, 2800, 2800}[i],
+		layout: []string{"olympus-word16le-high12", "olympus-word16le-high12", "olympus-legacy-predictive12", "olympus-legacy-predictive12"}[i], bits: 12,
+	}
 }
 
 func TestApprovedProfilesAgainstPinnedObservations(t *testing.T) {
@@ -94,14 +106,14 @@ func TestApprovedProfilesAgainstPinnedObservations(t *testing.T) {
 func TestProfileSelectionAndPerFilePrecedence(t *testing.T) {
 	for i, original := range approvedProfileParsers() {
 		for _, change := range []func(*parser, *decodePlan){
-			func(p *parser, plan *decodePlan) { p.metadata.NormalizedMake = "unknown" },
-			func(p *parser, plan *decodePlan) { p.metadata.NormalizedModel += "x" },
-			func(p *parser, plan *decodePlan) { p.cameraID += "x" },
-			func(p *parser, plan *decodePlan) { p.mode += "x" },
-			func(p *parser, plan *decodePlan) { plan.width++ },
-			func(p *parser, plan *decodePlan) { plan.height++ },
-			func(p *parser, plan *decodePlan) { plan.bits++ },
-			func(p *parser, plan *decodePlan) { plan.layout = "unsupported" },
+			func(p *parser, _ *decodePlan) { p.metadata.NormalizedMake = "unknown" },
+			func(p *parser, _ *decodePlan) { p.metadata.NormalizedModel += "x" },
+			func(p *parser, _ *decodePlan) { p.cameraID += "x" },
+			func(p *parser, _ *decodePlan) { p.mode += "x" },
+			func(_ *parser, plan *decodePlan) { plan.width++ },
+			func(_ *parser, plan *decodePlan) { plan.height++ },
+			func(_ *parser, plan *decodePlan) { plan.bits++ },
+			func(_ *parser, plan *decodePlan) { plan.layout = "unsupported" },
 		} {
 			p, plan := original, approvedProfilePlan(i)
 			change(&p, &plan)

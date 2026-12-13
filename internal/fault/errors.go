@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-only
 
+// Package fault defines internal sentinel errors and structured failure metadata.
 package fault
 
 import (
@@ -7,15 +8,16 @@ import (
 	"fmt"
 )
 
+// Sentinel errors classify parser, decoder, and resource failures.
 var (
-	NotORF      = errors.New("not an ORF container")
-	Unsupported = errors.New("unsupported layout or mode")
-	Corrupt     = errors.New("corrupt input")
-	Truncated   = errors.New("truncated input")
-	Limit       = errors.New("resource limit exceeded")
-	Calibration = errors.New("required calibration unavailable")
-	Options     = errors.New("invalid options")
-	NoPreview   = errors.New("no supported embedded JPEG preview")
+	ErrNotORF      = errors.New("not an ORF container")
+	ErrUnsupported = errors.New("unsupported layout or mode")
+	ErrCorrupt     = errors.New("corrupt input")
+	ErrTruncated   = errors.New("truncated input")
+	ErrLimit       = errors.New("resource limit exceeded")
+	ErrCalibration = errors.New("required calibration unavailable")
+	ErrOptions     = errors.New("invalid options")
+	ErrNoPreview   = errors.New("no supported embedded JPEG preview")
 )
 
 // Error preserves both classification and the underlying cause. Location is

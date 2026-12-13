@@ -26,7 +26,7 @@ func TestArithmetic(t *testing.T) {
 			t.Fatalf("Add %+v = %d, %v", test, got, err)
 		}
 	}
-	if _, err := Add(math.MaxUint64, 1); !errors.Is(err, fault.Corrupt) {
+	if _, err := Add(math.MaxUint64, 1); !errors.Is(err, fault.ErrCorrupt) {
 		t.Fatalf("overflow: %v", err)
 	}
 	for _, test := range []struct{ a, b, product uint64 }{
@@ -36,18 +36,18 @@ func TestArithmetic(t *testing.T) {
 			t.Fatalf("Mul %+v = %d, %v", test, got, err)
 		}
 	}
-	if _, err := Mul(math.MaxUint64, 2); !errors.Is(err, fault.Corrupt) {
+	if _, err := Mul(math.MaxUint64, 2); !errors.Is(err, fault.ErrCorrupt) {
 		t.Fatalf("overflow: %v", err)
 	}
-	max := uint64(^uint(0) >> 1)
-	if got, err := Int(max); err != nil || uint64(got) != max {
+	maxInt := uint64(^uint(0) >> 1)
+	if got, err := Int(maxInt); err != nil || got < 0 || uint64(got) != maxInt {
 		t.Fatalf("platform max: %d, %v", got, err)
 	}
-	if _, err := Int(max + 1); !errors.Is(err, fault.Limit) {
+	if _, err := Int(maxInt + 1); !errors.Is(err, fault.ErrLimit) {
 		t.Fatalf("platform max+1: %v", err)
 	}
 	if strconv.IntSize == 32 {
-		if _, err := Int(1 << 31); !errors.Is(err, fault.Limit) {
+		if _, err := Int(1 << 31); !errors.Is(err, fault.ErrLimit) {
 			t.Fatalf("32-bit allocation would overflow: %v", err)
 		}
 	}
@@ -56,7 +56,7 @@ func TestArithmetic(t *testing.T) {
 func TestInputValidation(t *testing.T) {
 	var typedNil *bytes.Reader
 	for _, input := range []io.ReaderAt{nil, typedNil} {
-		if _, err := New(input, 0, 1); !errors.Is(err, fault.Options) {
+		if _, err := New(input, 0, 1); !errors.Is(err, fault.ErrOptions) {
 			t.Fatalf("nil input: %v", err)
 		}
 	}
@@ -64,7 +64,7 @@ func TestInputValidation(t *testing.T) {
 		size, limit int64
 		kind        error
 	}{
-		{-1, 1, fault.Options}, {1, 0, fault.Options}, {2, 1, fault.Limit},
+		{-1, 1, fault.ErrOptions}, {1, 0, fault.ErrOptions}, {2, 1, fault.ErrLimit},
 	} {
 		if _, err := New(bytes.NewReader(nil), test.size, test.limit); !errors.Is(err, test.kind) {
 			t.Fatalf("size/limit %+v: %v", test, err)
@@ -96,8 +96,10 @@ func TestExtentsAndAllocation(t *testing.T) {
 		n    uint64
 		kind error
 	}{
-		{-1, 0, fault.Corrupt}, {5, 0, fault.Truncated},
-		{4, 1, fault.Truncated}, {1, math.MaxUint64, fault.Truncated},
+		{-1, 0, fault.ErrCorrupt},
+		{5, 0, fault.ErrTruncated},
+		{4, 1, fault.ErrTruncated},
+		{1, math.MaxUint64, fault.ErrTruncated},
 	} {
 		if err := reader.Extent(test.off, test.n); !errors.Is(err, test.kind) {
 			t.Fatalf("extent %+v: %v", test, err)
@@ -107,13 +109,13 @@ func TestExtentsAndAllocation(t *testing.T) {
 	if err != nil || string(data) != "bc" {
 		t.Fatalf("bounded read: %q, %v", data, err)
 	}
-	if got, err := reader.Bytes(0, 4, 3); got != nil || !errors.Is(err, fault.Limit) {
+	if got, err := reader.Bytes(0, 4, 3); got != nil || !errors.Is(err, fault.ErrLimit) {
 		t.Fatalf("allocation budget: %q, %v", got, err)
 	}
-	if data, err := reader.Bytes(4, 1, 1); data != nil || !errors.Is(err, fault.Truncated) {
+	if data, err := reader.Bytes(4, 1, 1); data != nil || !errors.Is(err, fault.ErrTruncated) {
 		t.Fatalf("out-of-extent allocation: %v, %v", data, err)
 	}
-	if err := reader.ReadAt(make([]byte, 1), 4); !errors.Is(err, fault.Truncated) {
+	if err := reader.ReadAt(make([]byte, 1), 4); !errors.Is(err, fault.ErrTruncated) {
 		t.Fatalf("out-of-extent read: %v", err)
 	}
 	for _, test := range []struct {
@@ -121,8 +123,10 @@ func TestExtentsAndAllocation(t *testing.T) {
 		rel  uint64
 		kind error
 	}{
-		{-1, 0, fault.Corrupt}, {1, math.MaxUint64, fault.Corrupt},
-		{0, math.MaxInt64 + 1, fault.Corrupt}, {4, 1, fault.Truncated},
+		{-1, 0, fault.ErrCorrupt},
+		{1, math.MaxUint64, fault.ErrCorrupt},
+		{0, math.MaxInt64 + 1, fault.ErrCorrupt},
+		{4, 1, fault.ErrTruncated},
 	} {
 		if _, err := reader.Offset(test.base, test.rel); !errors.Is(err, test.kind) {
 			t.Fatalf("offset %+v: %v", test, err)
@@ -141,7 +145,7 @@ func TestExtentsAndAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strconv.IntSize == 32 {
-		if _, err := huge.Bytes(0, 1<<31, 1<<31); !errors.Is(err, fault.Limit) || called {
+		if _, err := huge.Bytes(0, 1<<31, 1<<31); !errors.Is(err, fault.ErrLimit) || called {
 			t.Fatalf("allocation was not rejected before read: %v", err)
 		}
 	}
@@ -155,14 +159,15 @@ func TestShortReadsAndIOCauses(t *testing.T) {
 		err  error
 		kind error
 	}{
-		{"full", 4, nil, nil}, {"full EOF", 4, io.EOF, nil},
-		{"short EOF", 3, io.EOF, fault.Truncated},
-		{"short nil", 3, nil, fault.Truncated},
-		{"short disk", 2, disk, fault.Truncated},
+		{"full", 4, nil, nil},
+		{"full EOF", 4, io.EOF, nil},
+		{"short EOF", 3, io.EOF, fault.ErrTruncated},
+		{"short nil", 3, nil, fault.ErrTruncated},
+		{"short disk", 2, disk, fault.ErrTruncated},
 		{"full disk", 4, disk, disk},
 		{"full joined EOF and disk", 4, errors.Join(io.EOF, disk), disk},
-		{"invalid negative", -1, disk, fault.Corrupt},
-		{"invalid excess", 5, nil, fault.Corrupt},
+		{"invalid negative", -1, disk, fault.ErrCorrupt},
+		{"invalid excess", 5, nil, fault.ErrCorrupt},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, err := New(readFunc(func([]byte, int64) (int, error) { return test.n, test.err }), 4, 4)
@@ -199,7 +204,7 @@ func TestBytesNeverReturnsPartialData(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := reader.Bytes(0, 4, 4)
-	if data != nil || !errors.Is(err, fault.Truncated) || !errors.Is(err, io.EOF) {
+	if data != nil || !errors.Is(err, fault.ErrTruncated) || !errors.Is(err, io.EOF) {
 		t.Fatalf("partial success escaped: %q, %v", data, err)
 	}
 }

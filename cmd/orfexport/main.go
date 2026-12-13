@@ -19,6 +19,21 @@ import (
 	libraw "github.com/otuschhoff/libraw-go"
 )
 
+const (
+	formatRaw     = "raw"
+	formatPreview = "preview"
+	formatPNG     = "png"
+)
+
+func printStderr(w io.Writer, args ...any) {
+	//nolint:errcheck // best-effort diagnostic output to stderr
+	_, _ = fmt.Fprintln(w, args...)
+}
+
+func closeJoin(err *error, c io.Closer) {
+	*err = errors.Join(*err, c.Close())
+}
+
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("orfexport", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -28,7 +43,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	ev := flags.Float64("exposure", 0, "linear exposure compensation in EV (PNG only)")
 	preserve := flags.Bool("preserve-orientation", false, "retain sensor orientation (PNG only)")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "usage: orfexport -format raw|preview|png -output FILE [options] INPUT.orf")
+		printStderr(stderr, "usage: orfexport -format raw|preview|png -output FILE [options] INPUT.orf")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -37,84 +52,105 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() != 1 || *output == "" || (*format != "raw" && *format != "preview" && *format != "png") ||
-		(*format != "png" && (*allow || *ev != 0 || *preserve)) {
+	if flags.NArg() != 1 || *output == "" || (*format != formatRaw && *format != formatPreview && *format != formatPNG) ||
+		(*format != formatPNG && (*allow || *ev != 0 || *preserve)) {
 		flags.Usage()
 		return 2
 	}
 	if err := export(ctx, flags.Arg(0), *output, *format, libraw.RenderOptions{
 		AllowEstimatedWhite: *allow, ExposureEV: *ev, PreserveOrientation: *preserve,
 	}); err != nil {
-		fmt.Fprintln(stderr, "orfexport:", err)
+		printStderr(stderr, "orfexport:", err)
 		return 1
 	}
 	return 0
 }
 
-func export(ctx context.Context, path, output, format string, opts libraw.RenderOptions) error {
+func export(ctx context.Context, path, output, format string, opts libraw.RenderOptions) (err error) {
 	if ctx == nil {
 		return fmt.Errorf("%w: nil context", libraw.ErrInvalidOptions)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("export context: %w", err)
 	}
+	//nolint:gosec // CLI intentionally opens user-specified input ORF path
 	input, err := os.Open(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("open input: %w", err)
 	}
-	defer input.Close()
+	defer closeJoin(&err, input)
 	info, err := input.Stat()
 	if err != nil {
-		return err
+		return fmt.Errorf("stat input: %w", err)
 	}
 	file, err := libraw.Open(ctx, input, info.Size(), libraw.OpenOptions{})
 	if err != nil {
-		return err
+		return fmt.Errorf("open ORF: %w", err)
 	}
-	defer file.Close()
-	if format == "preview" {
-		preview, err := file.Preview(ctx)
-		if err != nil {
-			return err
+	defer closeJoin(&err, file)
+	if format == formatPreview {
+		return exportPreview(ctx, file, output)
+	}
+	return exportRawOrPNG(ctx, file, output, format, opts)
+}
+
+func exportPreview(ctx context.Context, file *libraw.File, output string) (err error) {
+	preview, err := file.Preview(ctx)
+	if err != nil {
+		return fmt.Errorf("extract preview: %w", err)
+	}
+	defer closeJoin(&err, preview)
+	return publish(ctx, output, func(w io.Writer) error {
+		if _, err := io.Copy(w, bytes.NewReader(preview.JPEG)); err != nil {
+			return fmt.Errorf("write preview: %w", err)
 		}
-		defer preview.Close()
-		return publish(ctx, output, func(w io.Writer) error {
-			_, err := io.Copy(w, bytes.NewReader(preview.JPEG))
-			return err
-		})
-	}
+		return nil
+	})
+}
+
+func exportRawOrPNG(ctx context.Context, file *libraw.File, output, format string, opts libraw.RenderOptions) (err error) {
 	raw, err := file.DecodeRaw(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode raw: %w", err)
 	}
-	defer raw.Close()
-	if format == "raw" {
+	defer closeJoin(&err, raw)
+	if format == formatRaw {
 		return publish(ctx, output, func(w io.Writer) error { return writeRaw(ctx, w, raw) })
 	}
 	rgb, err := libraw.Render(ctx, raw, opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("render PNG: %w", err)
 	}
-	defer rgb.Close()
-	return publish(ctx, output, func(w io.Writer) error { return png.Encode(w, rgb) })
+	defer closeJoin(&err, rgb)
+	return publish(ctx, output, func(w io.Writer) error {
+		if err := png.Encode(w, rgb); err != nil {
+			return fmt.Errorf("encode PNG: %w", err)
+		}
+		return nil
+	})
 }
 
 func writeRaw(ctx context.Context, out io.Writer, raw *libraw.RawImage) error {
 	row := make([]byte, raw.Width*2)
 	for y := range raw.Height {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("write raw context: %w", err)
 		}
 		for x := range raw.Width {
 			binary.LittleEndian.PutUint16(row[x*2:], raw.Pixels[y*raw.Stride+x])
 		}
-		if n, err := out.Write(row); err != nil {
-			return err
-		} else if n != len(row) {
+		n, err := out.Write(row)
+		if err != nil {
+			return fmt.Errorf("write raw row: %w", err)
+		}
+		if n != len(row) {
 			return io.ErrShortWrite
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("write raw context: %w", err)
+	}
+	return nil
 }
 
 type contextWriter struct {
@@ -124,9 +160,13 @@ type contextWriter struct {
 
 func (w contextWriter) Write(data []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("write context: %w", err)
 	}
-	return w.out.Write(data)
+	n, err := w.out.Write(data)
+	if err != nil {
+		return n, fmt.Errorf("write output: %w", err)
+	}
+	return n, nil
 }
 
 // Link only after successful write/close: publication is atomic and never
@@ -134,17 +174,20 @@ func (w contextWriter) Write(data []byte) (int, error) {
 func publish(ctx context.Context, path string, write func(io.Writer) error) (err error) {
 	temp, err := os.CreateTemp(filepath.Dir(path), ".orfexport-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("create temp output: %w", err)
 	}
 	defer func() { err = errors.Join(err, os.Remove(temp.Name())) }()
 	writeErr := write(contextWriter{ctx: ctx, out: temp})
 	if err := errors.Join(writeErr, temp.Close()); err != nil {
-		return err
+		return fmt.Errorf("finalize temp output: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("publish context: %w", err)
 	}
-	return os.Link(temp.Name(), path)
+	if err := os.Link(temp.Name(), path); err != nil {
+		return fmt.Errorf("link output: %w", err)
+	}
+	return nil
 }
 
 func main() {

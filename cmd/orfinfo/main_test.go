@@ -23,7 +23,7 @@ func TestCommandUsageAndErrors(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), "not.orf")
-	if err := os.WriteFile(path, []byte("not an ORF"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("not an ORF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
@@ -40,6 +40,7 @@ func TestCommandDeterministicJSONAndOutputFailure(t *testing.T) {
 		tag, typ uint16
 		value    uint32
 	}{{0x100, 4, 2}, {0x101, 4, 2}, {0x102, 3, 16}, {0x103, 3, 1}, {0x106, 3, 1}, {0x115, 3, 1}}
+	//nolint:gosec // small fixed test slice length fits in uint16
 	binary.LittleEndian.PutUint16(data[8:], uint16(len(tags)))
 	for i, tag := range tags {
 		r := data[10+i*12:]
@@ -49,7 +50,7 @@ func TestCommandDeterministicJSONAndOutputFailure(t *testing.T) {
 		binary.LittleEndian.PutUint32(r[8:], tag.value)
 	}
 	path := filepath.Join(t.TempDir(), "input.without-orf-extension")
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var first, second, stderr bytes.Buffer

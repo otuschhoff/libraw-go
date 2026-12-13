@@ -233,11 +233,17 @@ func TestCropIsolationAndFinalGamutClipping(t *testing.T) {
 
 func TestEveryRenderOptionPreservesInputAndIndependentOutput(t *testing.T) {
 	for _, opts := range []RenderOptions{
-		{}, {ExposureEV: 2}, {PreserveOrientation: true}, {AllowEstimatedWhite: true},
-		{ActiveArea: image.Rect(1, 1, 3, 4)}, {Calibration: renderRaw(2, 2).Calibration},
+		{},
+		{ExposureEV: 2},
+		{PreserveOrientation: true},
+		{AllowEstimatedWhite: true},
+		{ActiveArea: image.Rect(1, 1, 3, 4)},
+		{Calibration: renderRaw(2, 2).Calibration},
 		{Limits: Limits{MetadataBytes: 1, PreviewBytes: 1, WorkingBytes: 2048}},
-		{ActiveArea: image.Rect(1, 1, 3, 4), ExposureEV: -2, PreserveOrientation: true,
-			Calibration: renderRaw(2, 2).Calibration, AllowEstimatedWhite: true},
+		{
+			ActiveArea: image.Rect(1, 1, 3, 4), ExposureEV: -2, PreserveOrientation: true,
+			Calibration: renderRaw(2, 2).Calibration, AllowEstimatedWhite: true,
+		},
 	} {
 		raw := renderRaw(4, 5)
 		raw.Orientation = OrientationRightBottom
@@ -274,8 +280,14 @@ func TestEveryRenderOptionPreservesInputAndIndependentOutput(t *testing.T) {
 func TestAllEXIFOrientationMappings(t *testing.T) {
 	// Independent destination grids for a 3x2 source labelled 1..6.
 	expected := [][]int{
-		{1, 2, 3, 4, 5, 6}, {3, 2, 1, 6, 5, 4}, {6, 5, 4, 3, 2, 1}, {4, 5, 6, 1, 2, 3},
-		{1, 4, 2, 5, 3, 6}, {4, 1, 5, 2, 6, 3}, {6, 3, 5, 2, 4, 1}, {3, 6, 2, 5, 1, 4},
+		{1, 2, 3, 4, 5, 6},
+		{3, 2, 1, 6, 5, 4},
+		{6, 5, 4, 3, 2, 1},
+		{4, 5, 6, 1, 2, 3},
+		{1, 4, 2, 5, 3, 6},
+		{4, 1, 5, 2, 6, 3},
+		{6, 3, 5, 2, 4, 1},
+		{3, 6, 2, 5, 1, 4},
 	}
 	raw := renderRaw(3, 2)
 	copy(raw.Pixels, []uint16{100, 200, 300, 400, 500, 600})
@@ -321,60 +333,60 @@ func TestRenderInvalidInputsAndOverrides(t *testing.T) {
 		edit func(*RawImage, *RenderOptions)
 		kind error
 	}{
-		{"width", func(r *RawImage, o *RenderOptions) { r.Width = 0 }, ErrCorrupt},
-		{"stride", func(r *RawImage, o *RenderOptions) { r.Stride = 1 }, ErrCorrupt},
-		{"slice", func(r *RawImage, o *RenderOptions) { r.Pixels = nil }, ErrCorrupt},
-		{"bits", func(r *RawImage, o *RenderOptions) { r.BitDepth = 17 }, ErrCorrupt},
-		{"sample", func(r *RawImage, o *RenderOptions) { r.Pixels[0] = 4096 }, ErrCorrupt},
-		{"cfa", func(r *RawImage, o *RenderOptions) { r.CFA[0][0] = Green1 }, ErrUnsupported},
-		{"unknown cfa", func(r *RawImage, o *RenderOptions) { r.CFA[0][0] = ColorUnknown }, ErrUnsupported},
-		{"non-bayer", func(r *RawImage, o *RenderOptions) { r.CFA = CFA{{Red, Blue}, {Green1, Green2}} }, ErrUnsupported},
-		{"crop missing", func(r *RawImage, o *RenderOptions) { r.ActiveArea = image.Rectangle{} }, ErrCalibrationUnavailable},
-		{"crop invalid", func(r *RawImage, o *RenderOptions) { r.ActiveArea.Max.X++ }, ErrCorrupt},
-		{"override crop", func(r *RawImage, o *RenderOptions) { o.ActiveArea = image.Rect(-1, 0, 2, 2) }, ErrInvalidOptions},
-		{"empty override crop", func(r *RawImage, o *RenderOptions) { o.ActiveArea = image.Rect(1, 1, 1, 2) }, ErrInvalidOptions},
-		{"orientation missing", func(r *RawImage, o *RenderOptions) { r.Orientation = 0 }, ErrCalibrationUnavailable},
-		{"orientation invalid", func(r *RawImage, o *RenderOptions) { r.Orientation = 9 }, ErrCorrupt},
-		{"black missing", func(r *RawImage, o *RenderOptions) { r.Calibration.Black.Origin = 0 }, ErrCalibrationUnavailable},
-		{"white missing", func(r *RawImage, o *RenderOptions) { r.Calibration.White.Origin = 0 }, ErrCalibrationUnavailable},
-		{"WB missing", func(r *RawImage, o *RenderOptions) { r.Calibration.WhiteBalance.Origin = 0 }, ErrCalibrationUnavailable},
-		{"color missing", func(r *RawImage, o *RenderOptions) { r.Calibration.Color.Origin = 0 }, ErrCalibrationUnavailable},
-		{"estimated white", func(r *RawImage, o *RenderOptions) { r.Calibration.White.Origin = OriginEstimate }, ErrCalibrationUnavailable},
-		{"estimated color", func(r *RawImage, o *RenderOptions) { r.Calibration.Color.Origin = OriginEstimate }, ErrCalibrationUnavailable},
-		{"estimated black", func(r *RawImage, o *RenderOptions) { r.Calibration.Black.Origin = OriginEstimate }, ErrCalibrationUnavailable},
-		{"estimated WB", func(r *RawImage, o *RenderOptions) { r.Calibration.WhiteBalance.Origin = OriginEstimate }, ErrCalibrationUnavailable},
-		{"bad origin", func(r *RawImage, o *RenderOptions) { r.Calibration.Black.Origin = 250 }, ErrCalibrationUnavailable},
-		{"singular color", func(r *RawImage, o *RenderOptions) {
+		{"width", func(r *RawImage, _ *RenderOptions) { r.Width = 0 }, ErrCorrupt},
+		{"stride", func(r *RawImage, _ *RenderOptions) { r.Stride = 1 }, ErrCorrupt},
+		{"slice", func(r *RawImage, _ *RenderOptions) { r.Pixels = nil }, ErrCorrupt},
+		{"bits", func(r *RawImage, _ *RenderOptions) { r.BitDepth = 17 }, ErrCorrupt},
+		{"sample", func(r *RawImage, _ *RenderOptions) { r.Pixels[0] = 4096 }, ErrCorrupt},
+		{"cfa", func(r *RawImage, _ *RenderOptions) { r.CFA[0][0] = Green1 }, ErrUnsupported},
+		{"unknown cfa", func(r *RawImage, _ *RenderOptions) { r.CFA[0][0] = ColorUnknown }, ErrUnsupported},
+		{"non-bayer", func(r *RawImage, _ *RenderOptions) { r.CFA = CFA{{Red, Blue}, {Green1, Green2}} }, ErrUnsupported},
+		{"crop missing", func(r *RawImage, _ *RenderOptions) { r.ActiveArea = image.Rectangle{} }, ErrCalibrationUnavailable},
+		{"crop invalid", func(r *RawImage, _ *RenderOptions) { r.ActiveArea.Max.X++ }, ErrCorrupt},
+		{"override crop", func(_ *RawImage, o *RenderOptions) { o.ActiveArea = image.Rect(-1, 0, 2, 2) }, ErrInvalidOptions},
+		{"empty override crop", func(_ *RawImage, o *RenderOptions) { o.ActiveArea = image.Rect(1, 1, 1, 2) }, ErrInvalidOptions},
+		{"orientation missing", func(r *RawImage, _ *RenderOptions) { r.Orientation = 0 }, ErrCalibrationUnavailable},
+		{"orientation invalid", func(r *RawImage, _ *RenderOptions) { r.Orientation = 9 }, ErrCorrupt},
+		{"black missing", func(r *RawImage, _ *RenderOptions) { r.Calibration.Black.Origin = 0 }, ErrCalibrationUnavailable},
+		{"white missing", func(r *RawImage, _ *RenderOptions) { r.Calibration.White.Origin = 0 }, ErrCalibrationUnavailable},
+		{"WB missing", func(r *RawImage, _ *RenderOptions) { r.Calibration.WhiteBalance.Origin = 0 }, ErrCalibrationUnavailable},
+		{"color missing", func(r *RawImage, _ *RenderOptions) { r.Calibration.Color.Origin = 0 }, ErrCalibrationUnavailable},
+		{"estimated white", func(r *RawImage, _ *RenderOptions) { r.Calibration.White.Origin = OriginEstimate }, ErrCalibrationUnavailable},
+		{"estimated color", func(r *RawImage, _ *RenderOptions) { r.Calibration.Color.Origin = OriginEstimate }, ErrCalibrationUnavailable},
+		{"estimated black", func(r *RawImage, _ *RenderOptions) { r.Calibration.Black.Origin = OriginEstimate }, ErrCalibrationUnavailable},
+		{"estimated WB", func(r *RawImage, _ *RenderOptions) { r.Calibration.WhiteBalance.Origin = OriginEstimate }, ErrCalibrationUnavailable},
+		{"bad origin", func(r *RawImage, _ *RenderOptions) { r.Calibration.Black.Origin = 250 }, ErrCalibrationUnavailable},
+		{"singular color", func(r *RawImage, _ *RenderOptions) {
 			r.Calibration.Color.Value = ColorTransform{ReferenceWhite: d65White()}
 		}, ErrCalibrationUnavailable},
-		{"bad WB", func(r *RawImage, o *RenderOptions) { r.Calibration.WhiteBalance.Value[0][1] = 0 }, ErrCalibrationUnavailable},
-		{"bad red WB", func(r *RawImage, o *RenderOptions) { r.Calibration.WhiteBalance.Value[0][0] = -1 }, ErrCalibrationUnavailable},
-		{"underflow WB", func(r *RawImage, o *RenderOptions) {
+		{"bad WB", func(r *RawImage, _ *RenderOptions) { r.Calibration.WhiteBalance.Value[0][1] = 0 }, ErrCalibrationUnavailable},
+		{"bad red WB", func(r *RawImage, _ *RenderOptions) { r.Calibration.WhiteBalance.Value[0][0] = -1 }, ErrCalibrationUnavailable},
+		{"underflow WB", func(r *RawImage, _ *RenderOptions) {
 			r.Calibration.WhiteBalance.Value[0][0] = math.SmallestNonzeroFloat64
 		}, ErrCalibrationUnavailable},
-		{"overflow scale", func(r *RawImage, o *RenderOptions) {
+		{"overflow scale", func(r *RawImage, _ *RenderOptions) {
 			r.Calibration.White.Value[0][0] = math.SmallestNonzeroFloat64
 		}, ErrCalibrationUnavailable},
-		{"bad range", func(r *RawImage, o *RenderOptions) { r.Calibration.White.Value[0][0] = 0 }, ErrCalibrationUnavailable},
-		{"white domain", func(r *RawImage, o *RenderOptions) { r.Calibration.White.Value[0][0] = 4096 }, ErrCalibrationUnavailable},
-		{"NaN EV", func(r *RawImage, o *RenderOptions) { o.ExposureEV = math.NaN() }, ErrInvalidOptions},
-		{"overflow EV", func(r *RawImage, o *RenderOptions) { o.ExposureEV = 1024 }, ErrInvalidOptions},
-		{"underflow EV", func(r *RawImage, o *RenderOptions) { o.ExposureEV = -1075 }, ErrInvalidOptions},
-		{"override NaN", func(r *RawImage, o *RenderOptions) {
+		{"bad range", func(r *RawImage, _ *RenderOptions) { r.Calibration.White.Value[0][0] = 0 }, ErrCalibrationUnavailable},
+		{"white domain", func(r *RawImage, _ *RenderOptions) { r.Calibration.White.Value[0][0] = 4096 }, ErrCalibrationUnavailable},
+		{"NaN EV", func(_ *RawImage, o *RenderOptions) { o.ExposureEV = math.NaN() }, ErrInvalidOptions},
+		{"overflow EV", func(_ *RawImage, o *RenderOptions) { o.ExposureEV = 1024 }, ErrInvalidOptions},
+		{"underflow EV", func(_ *RawImage, o *RenderOptions) { o.ExposureEV = -1075 }, ErrInvalidOptions},
+		{"override NaN", func(_ *RawImage, o *RenderOptions) {
 			o.Calibration.Black = Value[Levels]{Value: Levels{{math.NaN()}}, Origin: OriginOverride}
 		}, ErrInvalidOptions},
-		{"override range", func(r *RawImage, o *RenderOptions) { o.Calibration.White = Value[Levels]{Origin: OriginOverride} }, ErrInvalidOptions},
-		{"override origin", func(r *RawImage, o *RenderOptions) { o.Calibration.White = Value[Levels]{Origin: 250} }, ErrInvalidOptions},
+		{"override range", func(_ *RawImage, o *RenderOptions) { o.Calibration.White = Value[Levels]{Origin: OriginOverride} }, ErrInvalidOptions},
+		{"override origin", func(_ *RawImage, o *RenderOptions) { o.Calibration.White = Value[Levels]{Origin: 250} }, ErrInvalidOptions},
 		{"finite exposure overflow", func(r *RawImage, o *RenderOptions) {
 			r.Pixels[0] = 4095
 			o.ExposureEV = 1023
 		}, ErrInvalidOptions},
-		{"override color", func(r *RawImage, o *RenderOptions) {
+		{"override color", func(_ *RawImage, o *RenderOptions) {
 			o.Calibration.Color = Value[ColorTransform]{Origin: OriginOverride}
 		}, ErrInvalidOptions},
-		{"dimension limit", func(r *RawImage, o *RenderOptions) { o.Limits.Dimension = 1 }, ErrLimitExceeded},
-		{"pixel limit", func(r *RawImage, o *RenderOptions) { o.Limits.Pixels = 3 }, ErrLimitExceeded},
-		{"invalid limits", func(r *RawImage, o *RenderOptions) { o.Limits.Pixels = -1 }, ErrInvalidOptions},
+		{"dimension limit", func(_ *RawImage, o *RenderOptions) { o.Limits.Dimension = 1 }, ErrLimitExceeded},
+		{"pixel limit", func(_ *RawImage, o *RenderOptions) { o.Limits.Pixels = 3 }, ErrLimitExceeded},
+		{"invalid limits", func(_ *RawImage, o *RenderOptions) { o.Limits.Pixels = -1 }, ErrInvalidOptions},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, opts := renderRaw(2, 2), RenderOptions{}
@@ -384,6 +396,7 @@ func TestRenderInvalidInputsAndOverrides(t *testing.T) {
 			}
 		})
 	}
+	//nolint:staticcheck // SA1012: explicitly verifies nil context is rejected
 	if out, err := Render(nil, renderRaw(2, 2), RenderOptions{}); out != nil || !errors.Is(err, ErrInvalidOptions) {
 		t.Fatal("nil context")
 	}
@@ -442,9 +455,7 @@ func TestRenderQuotasCancellationAndOwnership(t *testing.T) {
 	optionsBefore := opts
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 5 {
 				out, err := Render(context.Background(), raw, opts)
 				if err != nil {
@@ -453,7 +464,7 @@ func TestRenderQuotasCancellationAndOwnership(t *testing.T) {
 				}
 				out.Pix[0]++
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if !reflect.DeepEqual(*raw, before) || opts != optionsBefore {
@@ -471,7 +482,7 @@ func TestRenderQuotasCancellationAndOwnership(t *testing.T) {
 		if !errors.Is(err, ErrLimitExceeded) {
 			t.Fatal("render output must fit platform int before allocation", err)
 		}
-	} else if err != nil || uint64(plan.outputBytes) != 8<<30 {
+	} else if err != nil || plan.outputBytes < 0 || uint64(plan.outputBytes) != 8<<30 {
 		t.Fatal("explicitly raised 64-bit render limit", err)
 	}
 }

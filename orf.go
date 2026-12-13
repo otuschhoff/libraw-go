@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 
 	"github.com/otuschhoff/libraw-go/internal/bounded"
@@ -47,24 +48,11 @@ type fileExtent struct {
 }
 
 func openORF(source *bounded.Reader, limits Limits, account *bounded.Account) (*File, error) {
-	var header [8]byte
-	if err := source.ReadAt(header[:4], 0); err != nil {
+	first, err := readORFHeader(source)
+	if err != nil {
 		return nil, err
 	}
-	switch string(header[:4]) {
-	case "IIRO":
-	case "IIRS", "MMOR":
-		return nil, &Error{Op: "recognize ORF", Kind: ErrUnsupported, Detail: "ORF signature lacks fixture-backed parser support"}
-	default:
-		return nil, &Error{Op: "recognize ORF", Kind: ErrNotORF}
-	}
-	if err := source.ReadAt(header[4:], 4); err != nil {
-		return nil, err
-	}
-	first := binary.LittleEndian.Uint32(header[4:])
-	if first < 8 {
-		return nil, &Error{Op: "ORF header", Kind: ErrCorrupt, Detail: "first IFD overlaps header"}
-	}
+	//nolint:gosec // resolved limits are strictly positive
 	reader, err := tiff.New(source, binary.LittleEndian, uint64(limits.EntriesPerIFD), uint64(limits.MetadataBytes))
 	if err != nil {
 		return nil, err
@@ -77,6 +65,64 @@ func openORF(source *bounded.Reader, limits Limits, account *bounded.Account) (*
 	if err := p.imagesAt(int64(first), 1); err != nil {
 		return nil, err
 	}
+	selected, err := p.selectRawDirectory()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.imageMetadata(*selected); err != nil {
+		return nil, err
+	}
+	if err := p.parseExifPointer(*selected); err != nil {
+		return nil, err
+	}
+	if err := p.finishCalibration(); err != nil {
+		return nil, err
+	}
+	plan, reason, err := p.makePlan(*selected)
+	if err != nil {
+		return nil, err
+	}
+	if plan.layout != "" {
+		p.metadata.Layout = Value[string]{Value: plan.layout, Origin: OriginProfile, Source: "phase0/evidenced-layout-selector"}
+		if p.metadata.NormalizedModel == modelEM5 && p.cameraID == cameraIDEM5 {
+			p.metadata.Layout.Source = "E-M5/S0036/private-corpus-layout-selector"
+		}
+	}
+	if err := p.applyProfile(plan); err != nil {
+		return nil, err
+	}
+	preview, err := p.selectPreview()
+	if err != nil {
+		return nil, err
+	}
+	f := &File{source: source, limits: limits, metadata: p.metadata, plan: plan, preview: preview}
+	f.caps = buildFileCapabilities(f, plan, reason, preview, limits)
+	return f, nil
+}
+
+func readORFHeader(source *bounded.Reader) (uint32, error) {
+	var header [8]byte
+	if err := source.ReadAt(header[:4], 0); err != nil {
+		return 0, err
+	}
+	switch string(header[:4]) {
+	case "IIRO":
+	case "IIRS", "MMOR":
+		return 0, &Error{Op: "recognize ORF", Kind: ErrUnsupported, Detail: "ORF signature lacks fixture-backed parser support"}
+	default:
+		return 0, &Error{Op: "recognize ORF", Kind: ErrNotORF}
+	}
+	if err := source.ReadAt(header[4:], 4); err != nil {
+		return 0, err
+	}
+	first := binary.LittleEndian.Uint32(header[4:])
+	if first < 8 {
+		return 0, &Error{Op: "ORF header", Kind: ErrCorrupt, Detail: "first IFD overlaps header"}
+	}
+	return first, nil
+}
+
+func (p *parser) selectRawDirectory() (*directory, error) {
 	var selected *directory
 	for i := range p.images {
 		if err := p.source.Check(); err != nil {
@@ -96,80 +142,66 @@ func openORF(source *bounded.Reader, limits Limits, account *bounded.Account) (*
 	if selected == nil {
 		return nil, &Error{Op: "select raw IFD", Kind: ErrUnsupported, Detail: "no unambiguous supported sensor-IFD structure"}
 	}
-	if err := p.imageMetadata(*selected); err != nil {
-		return nil, err
+	return selected, nil
+}
+
+func (p *parser) parseExifPointer(selected directory) error {
+	exif, ok := selected.entries[0x8769]
+	if !ok {
+		return nil
 	}
-	if exif, ok := selected.entries[0x8769]; ok {
-		offset, err := scalar(exif, tiff.Long, tiff.IFDType)
-		if err != nil {
-			return nil, err
-		}
-		if offset == 0 {
-			return nil, corrupt("EXIF pointer", "null directory reference")
-		}
-		if err := p.exifAt(int64(offset), selected.depth+1); err != nil {
-			return nil, err
-		}
-	}
-	if err := p.finishCalibration(); err != nil {
-		return nil, err
-	}
-	plan, reason, err := p.makePlan(*selected)
+	offset, err := scalar(exif, tiff.Long, tiff.IFDType)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if plan.layout != "" {
-		p.metadata.Layout = Value[string]{Value: plan.layout, Origin: OriginProfile, Source: "phase0/evidenced-layout-selector"}
-		if p.metadata.NormalizedModel == "E-M5" && p.cameraID == "S0036" {
-			p.metadata.Layout.Source = "E-M5/S0036/private-corpus-layout-selector"
-		}
+	if offset == 0 {
+		return corrupt("EXIF pointer", "null directory reference")
 	}
-	if err := p.applyProfile(plan); err != nil {
-		return nil, err
-	}
-	preview, err := p.selectPreview()
-	if err != nil {
-		return nil, err
-	}
-	f := &File{source: source, limits: limits, metadata: p.metadata, plan: plan, preview: preview}
-	f.caps = Capabilities{
+	//nolint:gosec // TIFF EXIF pointer is a 32-bit unsigned offset
+	return p.exifAt(int64(offset), selected.depth+1)
+}
+
+func buildFileCapabilities(f *File, plan decodePlan, reason string, preview *previewPlan, limits Limits) Capabilities {
+	caps := Capabilities{
 		Metadata: Capability{Available: true},
 		Raw:      Capability{Reason: reason},
 		Render:   Capability{Reason: "RAW decoding unavailable"},
 		Preview:  Capability{Available: preview != nil, Reason: "no validated JPEG preview within configured limits"},
 	}
 	if preview != nil {
-		f.caps.Preview.Reason = ""
+		caps.Preview.Reason = ""
 	}
-	if plan.layout == "olympus-word16le-high12" || plan.layout == "olympus-legacy-predictive12" {
+	if plan.layout == layoutWord16LEHigh12 || plan.layout == layoutLegacyPredictive12 {
 		if _, _, _, err := f.rawResources(); err != nil {
-			f.caps.Raw.Reason = err.Error()
+			caps.Raw.Reason = err.Error()
 		} else {
-			f.caps.Raw = Capability{Available: true}
+			caps.Raw = Capability{Available: true}
 		}
 	}
-	if f.caps.Raw.Available {
-		raw := &RawImage{Width: plan.width, Height: plan.height, Stride: plan.width, BitDepth: plan.bits,
-			ActiveArea: p.metadata.Geometry.ActiveArea.Value, CFA: plan.cfa,
-			Calibration: p.metadata.Calibration, Orientation: p.metadata.Orientation.Value}
+	if caps.Raw.Available {
+		raw := &RawImage{
+			Width: plan.width, Height: plan.height, Stride: plan.width, BitDepth: plan.bits,
+			ActiveArea: f.metadata.Geometry.ActiveArea.Value, CFA: plan.cfa,
+			Calibration: f.metadata.Calibration, Orientation: f.metadata.Orientation.Value,
+		}
 		if _, err := makeRenderPlan(raw, RenderOptions{Limits: limits}, false); err != nil {
-			f.caps.Render.Reason = err.Error()
+			caps.Render.Reason = err.Error()
 		} else {
-			f.caps.Render = Capability{Available: true}
+			caps.Render = Capability{Available: true}
 		}
 	}
-	return f, nil
+	return caps
 }
 
 func (p *parser) directory(offset, base, depth int64, classic bool, reader *tiff.Reader, selectTag func(uint16) bool) (directory, error) {
 	if depth > p.limits.Depth || int64(len(p.visited)) >= p.limits.IFDs {
-		return directory{}, &Error{Op: "IFD graph", Kind: ErrLimitExceeded, IFD: &offset, Detail: "depth or total directory quota exceeded"}
+		return directory{}, &Error{Op: opIFDGraph, Kind: ErrLimitExceeded, IFD: &offset, Detail: "depth or total directory quota exceeded"}
 	}
 	if p.visited[offset] {
-		return directory{}, &Error{Op: "IFD graph", Kind: ErrCorrupt, IFD: &offset, Detail: "cyclic or aliased directory reference"}
+		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "cyclic or aliased directory reference"}
 	}
 	if offset < 8 {
-		return directory{}, &Error{Op: "IFD graph", Kind: ErrCorrupt, IFD: &offset, Detail: "directory overlaps ORF header"}
+		return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "directory overlaps ORF header"}
 	}
 	p.visited[offset] = true
 	if err := reader.Reserve(512); err != nil {
@@ -192,8 +224,9 @@ func (p *parser) directory(offset, base, depth int64, classic bool, reader *tiff
 		if err := p.source.Check(); err != nil {
 			return directory{}, err
 		}
+		//nolint:gosec // offset and table.offset are validated >= 8
 		if uint64(offset) < uint64(table.offset)+table.length && uint64(table.offset) < uint64(offset)+length {
-			return directory{}, &Error{Op: "IFD graph", Kind: ErrCorrupt, IFD: &offset, Detail: "overlapping directory tables"}
+			return directory{}, &Error{Op: opIFDGraph, Kind: ErrCorrupt, IFD: &offset, Detail: "overlapping directory tables"}
 		}
 	}
 	p.tables = append(p.tables, fileExtent{offset: offset, length: length})
@@ -234,24 +267,34 @@ func (p *parser) imagesAt(offset, depth int64) error {
 		if err := p.tiffPreview(d); err != nil {
 			return err
 		}
-		if subs, ok := d.entries[0x14a]; ok {
-			if subs.Type != tiff.Long && subs.Type != tiff.IFDType {
-				return badEntry(subs, "SubIFDs must contain LONG/IFD offsets")
-			}
-			for i := uint32(0); i < subs.Count; i++ {
-				sub, err := subs.Uint(i)
-				if err != nil {
-					return err
-				}
-				if sub == 0 {
-					return badEntry(subs, "null SubIFD reference")
-				}
-				if err := p.imagesAt(int64(sub), depth+1); err != nil {
-					return err
-				}
-			}
+		if err := p.parseSubIFDs(d, depth+1); err != nil {
+			return err
 		}
 		offset = int64(d.next)
+	}
+	return nil
+}
+
+func (p *parser) parseSubIFDs(d directory, depth int64) error {
+	subs, ok := d.entries[0x14a]
+	if !ok {
+		return nil
+	}
+	if subs.Type != tiff.Long && subs.Type != tiff.IFDType {
+		return badEntry(subs, "SubIFDs must contain LONG/IFD offsets")
+	}
+	for i := range subs.Count {
+		sub, err := subs.Uint(i)
+		if err != nil {
+			return err
+		}
+		if sub == 0 {
+			return badEntry(subs, "null SubIFD reference")
+		}
+		//nolint:gosec // TIFF SubIFD entry is a 32-bit unsigned offset
+		if err := p.imagesAt(int64(sub), depth); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -309,11 +352,12 @@ func (p *parser) imageMetadata(d directory) error {
 	if err != nil {
 		return err
 	}
-	if makeName == "OLYMPUS CORPORATION" || makeName == "OLYMPUS IMAGING CORP." {
-		m.NormalizedMake = "Olympus"
-	} else if makeName == "OM Digital Solutions" || makeName == "OM SYSTEM" {
+	switch makeName {
+	case "OLYMPUS CORPORATION", "OLYMPUS IMAGING CORP.":
+		m.NormalizedMake = makeOlympus
+	case "OM Digital Solutions", "OM SYSTEM":
 		m.NormalizedMake = "OM System"
-	} else {
+	default:
 		m.NormalizedMake = makeName
 	}
 	if e, ok := d.entries[0x131]; ok {
@@ -334,6 +378,7 @@ func (p *parser) imageMetadata(d directory) error {
 	if err := p.dimensions(width, height); err != nil {
 		return err
 	}
+	//nolint:gosec // width and height are validated by p.dimensions against limits and platform int
 	m.Geometry = Geometry{StoredWidth: int(width), StoredHeight: int(height), Width: int(width), Height: int(height)}
 	if e, ok := d.entries[0x112]; ok {
 		value, err := scalar(e, tiff.Short)
@@ -356,6 +401,7 @@ func (p *parser) dimensions(width, height uint64) error {
 	if err != nil {
 		return err
 	}
+	//nolint:gosec // resolved Dimension and Pixels limits are strictly positive
 	if width > uint64(p.limits.Dimension) || height > uint64(p.limits.Dimension) || pixels > uint64(p.limits.Pixels) {
 		return &Error{Op: "geometry", Kind: ErrLimitExceeded, Detail: "dimensions or pixel count exceed quota"}
 	}
@@ -407,23 +453,8 @@ func (p *parser) exifAt(offset, depth int64) error {
 	if d.next != 0 {
 		return corrupt("EXIF", "unexpected next-IFD link")
 	}
-	for _, field := range []struct {
-		tag uint16
-		dst *Value[float64]
-	}{{0x829a, &p.metadata.ExposureTime}, {0x829d, &p.metadata.FNumber}, {0x920a, &p.metadata.FocalLength}} {
-		if e, ok := d.entries[field.tag]; ok {
-			if e.Type != tiff.Rational || e.Count != 1 {
-				return badEntry(e, "expected one unsigned rational")
-			}
-			value, err := e.Real(0)
-			if err != nil {
-				return err
-			}
-			if value <= 0 {
-				return badEntry(e, "exposure, aperture, or focal length must be positive")
-			}
-			*field.dst = fileValue(value, fmt.Sprintf("EXIF/0x%04x", field.tag))
-		}
+	if err := p.parseExifRationals(d); err != nil {
+		return err
 	}
 	if e, ok := d.entries[0x8827]; ok {
 		value, err := scalar(e, tiff.Short)
@@ -433,45 +464,8 @@ func (p *parser) exifAt(offset, depth int64) error {
 		p.metadata.ISO = fileValue(float64(value), "EXIF/0x8827")
 	}
 	if e, ok := d.entries[0xa302]; ok {
-		if e.Type != tiff.Undefined || e.Count != 8 || len(e.Data) != 8 {
-			return badEntry(e, "expected 2x2 EXIF CFA encoding")
-		}
-		if binary.LittleEndian.Uint16(e.Data) != 2 || binary.LittleEndian.Uint16(e.Data[2:]) != 2 {
-			if err := p.diagnostic("unsupported-cfa", "EXIF CFA is not 2x2 Bayer", "EXIF/0xa302"); err != nil {
-				return err
-			}
-		} else {
-			var cfa CFA
-			greens := 0
-			counts := [3]int{}
-			valid := true
-			for i, value := range e.Data[4:] {
-				if value > 2 {
-					valid = false
-					continue
-				}
-				counts[value]++
-				color := Red
-				switch value {
-				case 1:
-					color = Green1
-					if greens != 0 {
-						color = Green2
-					}
-					greens++
-				case 2:
-					color = Blue
-				}
-				cfa[i/2][i%2] = color
-			}
-			greenDiagonal := (e.Data[4] == 1 && e.Data[7] == 1) || (e.Data[5] == 1 && e.Data[6] == 1)
-			if valid && counts == [3]int{1, 2, 1} && greenDiagonal {
-				p.metadata.CFA = fileValue(cfa, "EXIF/0xa302")
-			} else {
-				if err := p.diagnostic("unsupported-cfa", "EXIF CFA is not regular Bayer", "EXIF/0xa302"); err != nil {
-					return err
-				}
-			}
+		if err := p.parseExifCFA(e); err != nil {
+			return err
 		}
 	}
 	if maker, ok := d.entries[0x927c]; ok {
@@ -481,6 +475,71 @@ func (p *parser) exifAt(offset, depth int64) error {
 		return p.makerAt(maker, depth+1)
 	}
 	return nil
+}
+
+func (p *parser) parseExifRationals(d directory) error {
+	for _, field := range []struct {
+		tag uint16
+		dst *Value[float64]
+	}{{0x829a, &p.metadata.ExposureTime}, {0x829d, &p.metadata.FNumber}, {0x920a, &p.metadata.FocalLength}} {
+		e, ok := d.entries[field.tag]
+		if !ok {
+			continue
+		}
+		if e.Type != tiff.Rational || e.Count != 1 {
+			return badEntry(e, "expected one unsigned rational")
+		}
+		value, err := e.Real(0)
+		if err != nil {
+			return err
+		}
+		if value <= 0 {
+			return badEntry(e, "exposure, aperture, or focal length must be positive")
+		}
+		*field.dst = fileValue(value, fmt.Sprintf("EXIF/0x%04x", field.tag))
+	}
+	return nil
+}
+
+func (p *parser) parseExifCFA(e tiff.Entry) error {
+	if e.Type != tiff.Undefined || e.Count != 8 || len(e.Data) != 8 {
+		return badEntry(e, "expected 2x2 EXIF CFA encoding")
+	}
+	if binary.LittleEndian.Uint16(e.Data) != 2 || binary.LittleEndian.Uint16(e.Data[2:]) != 2 {
+		return p.diagnostic(diagUnsupportedCFA, "EXIF CFA is not 2x2 Bayer", sourceExifCFA)
+	}
+	cfa, ok := decodeBayerCFA(e.Data[4:8])
+	if !ok {
+		return p.diagnostic(diagUnsupportedCFA, "EXIF CFA is not regular Bayer", sourceExifCFA)
+	}
+	p.metadata.CFA = fileValue(cfa, sourceExifCFA)
+	return nil
+}
+
+func decodeBayerCFA(pattern []byte) (CFA, bool) {
+	var cfa CFA
+	greens := 0
+	counts := [3]int{}
+	for i, value := range pattern {
+		if value > 2 {
+			return CFA{}, false
+		}
+		counts[value]++
+		color := Red
+		switch value {
+		case 1:
+			color = Green1
+			if greens != 0 {
+				color = Green2
+			}
+			greens++
+		case 2:
+			color = Blue
+		}
+		cfa[i/2][i%2] = color
+	}
+	greenDiagonal := (pattern[0] == 1 && pattern[3] == 1) || (pattern[1] == 1 && pattern[2] == 1)
+	return cfa, counts == [3]int{1, 2, 1} && greenDiagonal
 }
 
 func fileValue[T any](value T, source string) Value[T] {
@@ -498,10 +557,8 @@ func scalar(e tiff.Entry, types ...tiff.Type) (uint64, error) {
 	if e.Count != 1 {
 		return 0, badEntry(e, "expected one scalar")
 	}
-	for _, typ := range types {
-		if e.Type == typ {
-			return e.Uint(0)
-		}
+	if slices.Contains(types, e.Type) {
+		return e.Uint(0)
 	}
 	return 0, badEntry(e, "unexpected scalar type")
 }
@@ -511,8 +568,8 @@ func numbers(e tiff.Entry, typ tiff.Type, count uint32) ([]uint64, error) {
 		return nil, badEntry(e, "unexpected numeric array type/count")
 	}
 	values := make([]uint64, count)
-	for i := range values {
-		value, err := e.Uint(uint32(i))
+	for i := range count {
+		value, err := e.Uint(i)
 		if err != nil {
 			return nil, err
 		}
@@ -539,49 +596,11 @@ func (p *parser) finishCalibration() error {
 		}
 		m.BitDepth = fileValue(uint8(p.validBits), "Olympus/ValidBits")
 	}
-	if p.cropFields != 0 && p.cropFields != 4 {
-		return corrupt("crop", "incomplete Olympus crop rectangle")
+	if err := p.finishCrop(); err != nil {
+		return err
 	}
-	if p.cropFields == 4 {
-		left, top, width, height := p.crop[0], p.crop[1], p.crop[2], p.crop[3]
-		if width == 0 || height == 0 || left+width > uint64(m.Geometry.Width) || top+height > uint64(m.Geometry.Height) {
-			return corrupt("crop", "active rectangle outside decoded geometry")
-		}
-		m.Geometry.ActiveArea = fileValue(image.Rect(int(left), int(top), int(left+width), int(top+height)), "Olympus/ImageProcessing/0x0612..0x0615")
-	}
-	if m.CFA.Present() {
-		var black, wb Levels
-		for y := range 2 {
-			for x := range 2 {
-				switch m.CFA.Value[y][x] {
-				case Red:
-					black[y][x], wb[y][x] = float64(p.black[0]), float64(p.wb[0])/256
-				case Green1:
-					black[y][x], wb[y][x] = float64(p.black[1]), 1
-				case Green2:
-					black[y][x], wb[y][x] = float64(p.black[2]), 1
-				case Blue:
-					black[y][x], wb[y][x] = float64(p.black[3]), float64(p.wb[1])/256
-				}
-			}
-		}
-		if p.hasBlack {
-			if p.validBits != 0 {
-				maximum := uint64(1)<<p.validBits - 1
-				for _, value := range p.black {
-					if value > maximum {
-						return corrupt("black level", "calibration exceeds the sensor-code domain")
-					}
-				}
-			}
-			m.Calibration.Black = fileValue(black, "Olympus/BlackLevel (R,G1,G2,B)")
-		}
-		if p.hasWB {
-			if p.wb[0] == 0 || p.wb[1] == 0 {
-				return corrupt("white balance", "zero red/blue gain")
-			}
-			m.Calibration.WhiteBalance = fileValue(wb, "Olympus/WB_RBLevels / 256")
-		}
+	if err := p.finishCFACalibration(); err != nil {
+		return err
 	}
 	if p.cameraID != "" {
 		m.CameraID = fileValue(p.cameraID, "Olympus/Equipment/0x0100")
@@ -590,4 +609,68 @@ func (p *parser) finishCalibration() error {
 		m.CaptureMode = fileValue(p.mode, "Olympus/SpecialMode;CameraSettings/DriveMode")
 	}
 	return nil
+}
+
+func (p *parser) finishCrop() error {
+	if p.cropFields == 0 {
+		return nil
+	}
+	if p.cropFields != 4 {
+		return corrupt("crop", "incomplete Olympus crop rectangle")
+	}
+	m := &p.metadata
+	left, top, width, height := p.crop[0], p.crop[1], p.crop[2], p.crop[3]
+	//nolint:gosec // Geometry.Width and Height are validated positive ints
+	if width == 0 || height == 0 || left+width > uint64(m.Geometry.Width) || top+height > uint64(m.Geometry.Height) {
+		return corrupt("crop", "active rectangle outside decoded geometry")
+	}
+	//nolint:gosec // left, top, left+width, top+height are bounded by Geometry.Width/Height
+	rect := image.Rect(int(left), int(top), int(left+width), int(top+height))
+	m.Geometry.ActiveArea = fileValue(rect, "Olympus/ImageProcessing/0x0612..0x0615")
+	return nil
+}
+
+func (p *parser) finishCFACalibration() error {
+	m := &p.metadata
+	if !m.CFA.Present() {
+		return nil
+	}
+	black, wb := p.mapCFACalibration(m.CFA.Value)
+	if p.hasBlack {
+		if p.validBits != 0 {
+			maximum := uint64(1)<<p.validBits - 1
+			for _, value := range p.black {
+				if value > maximum {
+					return corrupt("black level", "calibration exceeds the sensor-code domain")
+				}
+			}
+		}
+		m.Calibration.Black = fileValue(black, "Olympus/BlackLevel (R,G1,G2,B)")
+	}
+	if p.hasWB {
+		if p.wb[0] == 0 || p.wb[1] == 0 {
+			return corrupt("white balance", "zero red/blue gain")
+		}
+		m.Calibration.WhiteBalance = fileValue(wb, "Olympus/WB_RBLevels / 256")
+	}
+	return nil
+}
+
+func (p *parser) mapCFACalibration(cfa CFA) (black, wb Levels) {
+	for y := range 2 {
+		for x := range 2 {
+			switch cfa[y][x] {
+			case Red:
+				black[y][x], wb[y][x] = float64(p.black[0]), float64(p.wb[0])/256
+			case Green1:
+				black[y][x], wb[y][x] = float64(p.black[1]), 1
+			case Green2:
+				black[y][x], wb[y][x] = float64(p.black[2]), 1
+			case Blue:
+				black[y][x], wb[y][x] = float64(p.black[3]), float64(p.wb[1])/256
+			case ColorUnknown:
+			}
+		}
+	}
+	return black, wb
 }

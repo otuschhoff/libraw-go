@@ -2,13 +2,13 @@
 
 A pure-Go Olympus/OM System ORF subset of LibRaw under development.
 
-## Version 0.2.0
+## Version 0.2.1
 
-The current release is tagged `v0.2.0`. See the [changelog](CHANGELOG.md)
+The current release is tagged `v0.2.1`. See the [changelog](CHANGELOG.md)
 for its features, scope and limitations. Install the Go module with:
 
 ```sh
-go get github.com/otuschhoff/libraw-go@v0.2.0
+go get github.com/otuschhoff/libraw-go@v0.2.1
 ```
 
 This is an early, evidence-scoped release, not camera-wide certification.
@@ -682,6 +682,43 @@ After an explicit `fetch`, `verify` checks all committed goldens and measured
 fixture layouts without invoking LibRaw or ExifTool. `reproduce` additionally
 requires the native development tools and compares two fresh exports to the
 committed index. It never rewrites expected results.
+
+## Static analysis
+
+Use golangci-lint v2.15.0 (built with Go 1.27 or newer). The module still
+supports Go 1.26; lint tooling does not raise the library's minimum version.
+The stock-binary configuration checks correctness, error handling, security,
+formatting and the standard-library-only dependency boundary:
+
+```sh
+golangci-lint config verify
+golangci-lint run ./...
+golangci-lint fmt --diff ./...
+```
+
+The advisory configuration additionally reports duplication, complexity,
+magic constants, wrapping, modernization and allocation opportunities.
+NilAway requires a custom binary; its pinned dependencies are development-only
+and do not change the root module:
+
+```sh
+golangci-lint custom --destination .cache/bin
+.cache/bin/libraw-golangci-lint config verify -c .golangci-report.yml
+.cache/bin/libraw-golangci-lint run -c .golangci-report.yml ./...
+```
+
+Repeat either lint run with `--build-tags=integration` to include the opt-in
+fixture tests. The native reference tool is a separate module and is not
+covered by root `./...`; check it explicitly with
+`go vet tools/reference/main.go tools/reference/main_test.go`.
+
+Neither configuration hides existing findings or runs automatic fixes.
+Audit findings need review: sparse TIFF enums deliberately reject unsupported
+types, wire-format numbers are not arbitrary policy, and allocation suggestions
+must preserve resource accounting and be measured with `-benchmem`/pprof.
+Gosec and NilAway findings are static-analysis warnings, not proof of an
+exploitable vulnerability. Linters do not establish a heap/RSS bound or replace
+the existing fuzz, race, 32-bit and fixture validation.
 
 ## Scope boundary
 

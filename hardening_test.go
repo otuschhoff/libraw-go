@@ -114,14 +114,13 @@ func TestConcurrentFileOperations(t *testing.T) {
 	want := legacyPlane(16, 8)
 	payload, _ := encodeLegacy(want, 16, 8)
 	copy(data[8199:], payload)
+	//nolint:gosec // small synthetic test payload fits in uint32
 	binary.LittleEndian.PutUint32(recordAt(data, 8, 0x117)[8:], uint32(7+len(payload)))
 	file := openTest(t, data, OpenOptions{})
 	before, caps := file.Metadata().Clone(), file.Capabilities()
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 10 {
 				metadata := file.Metadata().Clone()
 				if !reflect.DeepEqual(metadata, before) || file.Capabilities() != caps {
@@ -142,7 +141,7 @@ func TestConcurrentFileOperations(t *testing.T) {
 				}
 				raw.Pixels[0]++
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if !reflect.DeepEqual(before, file.Metadata().Clone()) {
@@ -185,8 +184,10 @@ func FuzzMakerNotes(f *testing.F) {
 		}
 		data := makeTestORF(modern)
 		copy(data[1024+int(at)%1024:2048], mutation)
-		opts := OpenOptions{Limits: Limits{InputBytes: 32768, MetadataBytes: 32768, PreviewBytes: 1, WorkingBytes: 65536,
-			Pixels: 1024, Dimension: 64, IFDs: 16, Depth: 8, EntriesPerIFD: 64}}
+		opts := OpenOptions{Limits: Limits{
+			InputBytes: 32768, MetadataBytes: 32768, PreviewBytes: 1, WorkingBytes: 65536,
+			Pixels: 1024, Dimension: 64, IFDs: 16, Depth: 8, EntriesPerIFD: 64,
+		}}
 		file, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)), opts)
 		if err != nil {
 			if file != nil {

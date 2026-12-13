@@ -7,14 +7,14 @@ import "github.com/otuschhoff/libraw-go/internal/fault"
 // Sentinels classify errors through errors.Is, independently of wrapped I/O
 // failures or cancellation. Error supplies additional context through errors.As.
 var (
-	ErrNotORF                 = fault.NotORF
-	ErrUnsupported            = fault.Unsupported
-	ErrCorrupt                = fault.Corrupt
-	ErrTruncated              = fault.Truncated
-	ErrLimitExceeded          = fault.Limit
-	ErrCalibrationUnavailable = fault.Calibration
-	ErrInvalidOptions         = fault.Options
-	ErrNoPreview              = fault.NoPreview
+	ErrNotORF                 = fault.ErrNotORF
+	ErrUnsupported            = fault.ErrUnsupported
+	ErrCorrupt                = fault.ErrCorrupt
+	ErrTruncated              = fault.ErrTruncated
+	ErrLimitExceeded          = fault.ErrLimit
+	ErrCalibrationUnavailable = fault.ErrCalibration
+	ErrInvalidOptions         = fault.ErrOptions
+	ErrNoPreview              = fault.ErrNoPreview
 )
 
 // Error identifies an operation, classification, cause, and optional location.

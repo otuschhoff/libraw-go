@@ -41,8 +41,12 @@ func (b *legacyBits) read(width uint8) (uint32, error) {
 		if b.at == b.size {
 			if b.next == b.end {
 				missing := b.consumed + uint64(b.valid)
+				//nolint:gosec // missing is bounded by the validated strip bit length
 				offset, bit := b.start+int64(missing/8), uint8(missing%8)
-				return 0, &Error{Op: "read legacy bits", Kind: ErrTruncated, Offset: &offset, Bit: &bit, Detail: "missing required field bits"}
+				return 0, &Error{
+					Op: "read legacy bits", Kind: ErrTruncated, Offset: &offset, Bit: &bit,
+					Detail: "missing required field bits",
+				}
 			}
 			size := int(min(int64(len(b.buffer)), b.end-b.next))
 			if err := b.source.ReadAt(b.buffer[:size], b.next); err != nil {
@@ -64,7 +68,7 @@ func (b *legacyBits) high(width uint8) (uint32, error) {
 	if width < 2 || width > 16 {
 		return 0, &Error{Op: "legacy prefix", Kind: ErrCorrupt, Detail: "suffix width outside 2..16"}
 	}
-	for high := uint32(0); high < 12; high++ {
+	for high := range uint32(12) {
 		bit, err := b.read(1)
 		if err != nil {
 			return 0, err
@@ -89,6 +93,7 @@ func (s legacyState) width() uint8 {
 		aux = 2
 	}
 	width := 2 + aux
+	//nolint:gosec // Olympus legacy predictor uses 16-bit magnitude truncation by specification
 	for uint16(s.magnitude)>>(width+aux) != 0 {
 		width++
 	}
@@ -110,6 +115,7 @@ func (s *legacyState) residual(b *legacyBits) (int32, uint32, error) {
 		return 0, 0, err
 	}
 	magnitude := high<<width | suffix
+	//nolint:gosec // magnitude fits within the 16-bit residual domain
 	diff := int32(magnitude)
 	if flags&4 != 0 {
 		diff = -diff - 1
@@ -160,38 +166,51 @@ func legacyPredictor(pixels []uint16, width, x, y int) int32 {
 func decodeLegacyRows(ctx context.Context, b *legacyBits, pixels []uint16, width, codedWidth, height int) error {
 	for y := range height {
 		if err := ctx.Err(); err != nil {
-			return err
+			return &Error{Op: opDecodeRaw, Cause: err}
 		}
 		var states [2]legacyState
 		for x := range codedWidth {
-			if x&255 == 0 {
+			if x&cancelCheckMask == 0 {
 				if err := ctx.Err(); err != nil {
-					return err
+					return &Error{Op: opDecodeRaw, Cause: err}
 				}
 			}
 			sampleStart := b.consumed
 			diff, low, err := states[x&1].residual(b)
 			if err != nil {
+				//nolint:gosec // sampleStart is bounded by the validated strip bit length
 				offset, bit := b.start+int64(sampleStart/8), uint8(sampleStart%8)
-				return &Error{Op: "decode legacy residual", Cause: err, Offset: &offset, Bit: &bit, Detail: fmt.Sprintf("row=%d column=%d", y, x)}
+				return &Error{
+					Op: "decode legacy residual", Cause: err, Offset: &offset, Bit: &bit,
+					Detail: fmt.Sprintf("row=%d column=%d", y, x),
+				}
 			}
 			if x >= width {
 				continue
 			}
+			//nolint:gosec // low is a 2-bit flag value (0..3)
 			sample := legacyPredictor(pixels, width, x, y) + 4*diff + int32(low)
 			if sample < 0 || sample > 4095 {
+				//nolint:gosec // sampleStart is bounded by the validated strip bit length
 				offset, bit := b.start+int64(sampleStart/8), uint8(sampleStart%8)
-				return &Error{Op: "decode legacy sample", Kind: ErrCorrupt, Offset: &offset, Bit: &bit, Detail: fmt.Sprintf("row=%d column=%d sample=%d outside 0..4095", y, x, sample)}
+				return &Error{
+					Op: "decode legacy sample", Kind: ErrCorrupt, Offset: &offset, Bit: &bit,
+					Detail: fmt.Sprintf("row=%d column=%d sample=%d outside 0..4095", y, x, sample),
+				}
 			}
 			pixels[y*width+x] = uint16(sample)
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return &Error{Op: opDecodeRaw, Cause: err}
+	}
+	return nil
 }
 
 func (f *File) legacyReader(buffer []byte) legacyBits {
 	strip := f.plan.strips[0]
 	start := strip.offset + int64(f.plan.headerBytes)
+	//nolint:gosec // strip.length is validated against file size in makePlan
 	return legacyBits{source: f.source, buffer: buffer, start: start, next: start, end: strip.offset + int64(strip.length)}
 }
 
@@ -211,15 +230,14 @@ func (f *File) decodeLegacy(ctx context.Context) (*RawImage, error) {
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return nil, &Error{Op: "decode raw", Cause: err}
+		return nil, &Error{Op: opDecodeRaw, Cause: err}
 	}
 	pixels := make([]uint16, count)
 	bits := f.legacyReader(make([]byte, scratchBytes))
 	bits.source = f.source.WithContext(ctx)
 	if err := decodeLegacyRows(ctx, &bits, pixels, f.plan.width, f.plan.width, f.plan.height); err != nil {
-		failure := &Error{Op: "decode raw", Cause: err, Layout: f.plan.layout}
-		var location *Error
-		if errors.As(err, &location) {
+		failure := &Error{Op: opDecodeRaw, Cause: err, Layout: f.plan.layout}
+		if location, ok := errors.AsType[*Error](err); ok {
 			failure.Offset, failure.Bit = location.Offset, location.Bit
 		}
 		return nil, failure

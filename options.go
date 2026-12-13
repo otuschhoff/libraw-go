@@ -27,6 +27,7 @@ func DefaultLimits() Limits {
 	}
 }
 
+// OpenOptions configures resource limits and shared budget accounting for Open.
 type OpenOptions struct {
 	Limits Limits
 	// Budget optionally shares aggregate accounting across pipelines. If nil,
@@ -59,17 +60,17 @@ func (o OpenOptions) Resolve() (Limits, error) {
 	}
 	for _, field := range fields {
 		if *field.dst < 0 {
-			return Limits{}, &Error{Op: "options", Kind: ErrInvalidOptions, Detail: field.name + " must not be negative"}
+			return Limits{}, &Error{Op: opOptions, Kind: ErrInvalidOptions, Detail: field.name + " must not be negative"}
 		}
 		if *field.dst == 0 {
 			*field.dst = field.def
 		}
 	}
 	if limits.Depth > limits.IFDs {
-		return Limits{}, &Error{Op: "options", Kind: ErrInvalidOptions, Detail: "depth exceeds total IFD quota"}
+		return Limits{}, &Error{Op: opOptions, Kind: ErrInvalidOptions, Detail: "depth exceeds total IFD quota"}
 	}
 	if limits.MetadataBytes > limits.WorkingBytes || limits.PreviewBytes > limits.WorkingBytes {
-		return Limits{}, &Error{Op: "options", Kind: ErrInvalidOptions, Detail: "metadata or preview budget exceeds working bytes"}
+		return Limits{}, &Error{Op: opOptions, Kind: ErrInvalidOptions, Detail: "metadata or preview budget exceeds working bytes"}
 	}
 	return limits, nil
 }

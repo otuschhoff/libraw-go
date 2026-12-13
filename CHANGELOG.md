@@ -3,6 +3,42 @@
 Notable changes are recorded here. Go module releases use `v`-prefixed
 semantic version tags. Before v1.0.0, the public API may change.
 
+## [0.2.1] - 2026-12-13
+
+Static analysis configuration, maintainability refactoring, error-handling
+hardening, and tool filesystem security improvements. No public API changes.
+
+### Added
+
+- Project-tailored `golangci-lint` v2 configurations: `.golangci.yml` for
+  stock-binary correctness, security, formatting and standard-library-only
+  dependency checks, plus `.golangci-report.yml` and `.custom-gcl.yml` for
+  advisory complexity, style, modernization and NilAway audits.
+- Static analysis usage and interpretation notes in `README.md`.
+- Shared internal layout, operation, camera, and diagnostic constants in
+  `constants.go`.
+
+### Changed
+
+- Decomposed high-complexity parser, planner, profile-lookup, MakerNote,
+  preview, decoder, renderer, and tool functions into smaller focused helpers.
+- Renamed internal `internal/fault` sentinel errors to `Err*` (`ErrNotORF`,
+  `ErrUnsupported`, `ErrCorrupt`, `ErrTruncated`, `ErrLimit`, `ErrCalibration`,
+  `ErrOptions`, `ErrNoPreview`) and simplified infallible `bounded.Account.Close`.
+- Modernized unit and integration tests (`WaitGroup.Go`, integer `range`,
+  `errors.AsType`, `slices.Contains`), checked close/constructor errors across
+  examples and tests, and formatted the codebase with `gofumpt`/`goimports`.
+
+### Fixed
+
+- Scoped private E-M5 corpus traversal in `tools/em5check` with `os.OpenRoot`
+  to avoid symlink TOCTOU traversal during directory walks, and tightened
+  generated directory/file permissions in `tools/rendergolden` (`0750`/`0600`).
+- Preserved wrapped error matching (`errors.Is` / `errors.AsType`) for preview
+  EOF detection and legacy decoder error locations, checked `NewBudget` errors
+  in `operationAccount`, joined close errors in CLI/tools, and replaced
+  `fmt.Sprint` with `strconv.FormatUint` in MakerNote drive-mode formatting.
+
 ## [0.2.0] - 2026-11-12
 
 Cooperative cancellation and enforced shared memory budgets for in-process
@@ -100,5 +136,6 @@ See the [E-M5 contract](docs/em5.md), [rendering contract](docs/rendering.md)
 and [historical readiness report](docs/release-readiness.md) for exact scope,
 recorded validation and remaining limitations.
 
+[0.2.1]: https://github.com/otuschhoff/libraw-go/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/otuschhoff/libraw-go/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/otuschhoff/libraw-go/releases/tag/v0.1.0

@@ -19,12 +19,29 @@ func TestRequiredMetadataTypesAndCounts(t *testing.T) {
 		at  int
 		tag uint16
 	}{
-		{8, 0x100}, {8, 0x101}, {8, 0x102}, {8, 0x103}, {8, 0x106},
-		{8, 0x112}, {8, 0x115}, {8, 0x116}, {8, 0x8769},
-		{512, 0x8827}, {512, 0xa302}, {512, 0x927c},
-		{1032, 0x0200}, {1400, 0x0100}, {1500, 0x0100}, {1500, 0x0600},
-		{1800, 0x0100}, {1800, 0x0600}, {1800, 0x0611}, {1800, 0x0612},
-		{1800, 0x0613}, {1800, 0x0614}, {1800, 0x0615},
+		{8, 0x100},
+		{8, 0x101},
+		{8, 0x102},
+		{8, 0x103},
+		{8, 0x106},
+		{8, 0x112},
+		{8, 0x115},
+		{8, 0x116},
+		{8, 0x8769},
+		{512, 0x8827},
+		{512, 0xa302},
+		{512, 0x927c},
+		{1032, 0x0200},
+		{1400, 0x0100},
+		{1500, 0x0100},
+		{1500, 0x0600},
+		{1800, 0x0100},
+		{1800, 0x0600},
+		{1800, 0x0611},
+		{1800, 0x0612},
+		{1800, 0x0613},
+		{1800, 0x0614},
+		{1800, 0x0615},
 	} {
 		for _, changeType := range []bool{false, true} {
 			if path.at == 1400 && !changeType {
@@ -251,6 +268,7 @@ func TestRawSelectionNotFirstAndOldFramingBoundaries(t *testing.T) {
 		t.Fatal("exact old block framing not supported")
 	}
 	binary.LittleEndian.PutUint32(equipment[4:], 12)
+	//nolint:gosec // synthetic test buffer length fits in uint32
 	binary.LittleEndian.PutUint32(equipment[8:], uint32(len(data)-12))
 	binary.LittleEndian.PutUint16(data[len(data)-12:], 1)
 	if f, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)), OpenOptions{}); f != nil || !errors.Is(err, ErrTruncated) {
@@ -282,6 +300,7 @@ func TestPreviewInvalidHeadersTieBreaksAndQuotas(t *testing.T) {
 	}
 	data, small, _ := withPreviews(t)
 	copy(data[11000:], small)
+	//nolint:gosec // synthetic test JPEG length fits in uint32
 	binary.LittleEndian.PutUint32(recordAt(data, 1500, 0x0102)[8:], uint32(len(small)))
 	file := openTest(t, data, OpenOptions{})
 	if file.preview.offset != 10000 {
@@ -297,7 +316,10 @@ func TestPreviewInvalidHeadersTieBreaksAndQuotas(t *testing.T) {
 		kind error
 	}{
 		{func(b []byte) { binary.LittleEndian.PutUint16(recordAt(b, 256, 0x202), 0x0302) }, ErrCorrupt},
-		{func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 256, 0x201)[8:], uint32(len(b)-1)) }, ErrTruncated},
+		{func(b []byte) {
+			//nolint:gosec // synthetic test buffer length fits in uint32
+			binary.LittleEndian.PutUint32(recordAt(b, 256, 0x201)[8:], uint32(len(b)-1))
+		}, ErrTruncated},
 		{func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 1500, 0x0100)[8:], 2) }, ErrCorrupt},
 		{func(b []byte) { binary.LittleEndian.PutUint16(recordAt(b, 1500, 0x0101), 0x0301) }, ErrCorrupt},
 		{func(b []byte) { binary.LittleEndian.PutUint32(recordAt(b, 1500, 0x0102)[8:], 0) }, ErrCorrupt},
@@ -319,7 +341,7 @@ func TestPreviewInvalidHeadersTieBreaksAndQuotas(t *testing.T) {
 	if n, err := stream.Read(nil); n != 0 || err != nil {
 		t.Fatal("zero length read")
 	}
-	if n, err := stream.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+	if n, err := stream.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatal("missing bounded EOF")
 	}
 }

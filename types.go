@@ -11,6 +11,7 @@ import (
 // Origin identifies the provenance of a present value; zero means unavailable.
 type Origin uint8
 
+// Origin values classify how a Value was obtained.
 const (
 	OriginUnavailable Origin = iota
 	OriginFile
@@ -27,11 +28,13 @@ type Value[T any] struct {
 	Source string
 }
 
+// Present reports whether the value has a populated provenance.
 func (v Value[T]) Present() bool { return v.Origin != OriginUnavailable }
 
 // Color preserves the two green positions for calibration.
 type Color uint8
 
+// Bayer color filter array channel identifiers.
 const (
 	ColorUnknown Color = iota
 	Red
@@ -46,6 +49,7 @@ type CFA [2][2]Color
 // Orientation is the original EXIF orientation, including mirrored forms.
 type Orientation uint8
 
+// EXIF orientation values.
 const (
 	OrientationUnknown Orientation = iota
 	OrientationTopLeft
@@ -132,6 +136,7 @@ type Capability struct {
 	Reason    string
 }
 
+// Capabilities summarizes which operations are supported for an opened File.
 type Capabilities struct {
 	Metadata Capability
 	Preview  Capability

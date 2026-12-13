@@ -24,12 +24,13 @@ func ExampleOpen() {
 
 // The caller keeps input open while File operations are in progress.
 func ExampleFile_Metadata() {
-	read := func(path string) (libraw.Metadata, libraw.Capabilities, error) {
+	read := func(path string) (m libraw.Metadata, caps libraw.Capabilities, err error) {
+		//nolint:gosec // example demonstrates opening a caller-provided ORF file path
 		input, err := os.Open(path)
 		if err != nil {
 			return libraw.Metadata{}, libraw.Capabilities{}, err
 		}
-		defer input.Close()
+		defer func() { err = errors.Join(err, input.Close()) }()
 		info, err := input.Stat()
 		if err != nil {
 			return libraw.Metadata{}, libraw.Capabilities{}, err
@@ -38,19 +39,19 @@ func ExampleFile_Metadata() {
 		if err != nil {
 			return libraw.Metadata{}, libraw.Capabilities{}, err
 		}
-		defer file.Close()
+		defer func() { err = errors.Join(err, file.Close()) }()
 		return file.Metadata().Clone(), file.Capabilities(), nil
 	}
 	_ = read
 }
 
 func ExampleFile_Preview() {
-	extract := func(ctx context.Context, file *libraw.File, output io.Writer) error {
+	extract := func(ctx context.Context, file *libraw.File, output io.Writer) (err error) {
 		preview, err := file.Preview(ctx)
 		if err != nil {
 			return err
 		}
-		defer preview.Close()
+		defer func() { err = errors.Join(err, preview.Close()) }()
 		_, err = io.Copy(output, bytes.NewReader(preview.JPEG))
 		return err
 	}
@@ -65,19 +66,19 @@ func ExampleFile_DecodeRaw() {
 }
 
 func ExampleRender() {
-	writePNG := func(ctx context.Context, raw *libraw.RawImage, output io.Writer) error {
+	writePNG := func(ctx context.Context, raw *libraw.RawImage, output io.Writer) (err error) {
 		rgb, err := libraw.Render(ctx, raw, libraw.RenderOptions{})
 		if err != nil {
 			return err
 		}
-		defer rgb.Close()
+		defer func() { err = errors.Join(err, rgb.Close()) }()
 		return png.Encode(output, rgb)
 	}
 	_ = writePNG
 }
 
 func ExampleBudget() {
-	exportPNG := func(parent context.Context, input io.ReaderAt, size int64, dst io.Writer) error {
+	exportPNG := func(parent context.Context, input io.ReaderAt, size int64, dst io.Writer) (err error) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		budget, err := libraw.NewBudget(256 << 20)
@@ -92,17 +93,17 @@ func ExampleBudget() {
 		if err != nil {
 			return err
 		}
-		defer file.Close()
+		defer func() { err = errors.Join(err, file.Close()) }()
 		raw, err := file.DecodeRaw(ctx)
 		if err != nil {
 			return err
 		}
-		defer raw.Close()
+		defer func() { err = errors.Join(err, raw.Close()) }()
 		rgb, err := libraw.Render(ctx, raw, libraw.RenderOptions{Limits: limits})
 		if err != nil {
 			return err
 		}
-		defer rgb.Close()
+		defer func() { err = errors.Join(err, rgb.Close()) }()
 		return png.Encode(dst, rgb)
 	}
 	_ = exportPNG

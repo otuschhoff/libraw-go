@@ -4,6 +4,11 @@ package libraw
 
 import "math"
 
+const (
+	whiteYMaxDelta      = 1e-6
+	srgbLinearThreshold = 0.0031308
+)
+
 type matrix3 [3][3]float64
 
 func rgbToXYZ() matrix3 {
@@ -79,7 +84,7 @@ func renderColorMatrix(color ColorTransform) (matrix3, bool) {
 			return matrix3{}, false
 		}
 	}
-	if math.Abs(white[1]-1) > 1e-6 {
+	if math.Abs(white[1]-1) > whiteYMaxDelta {
 		return matrix3{}, false
 	}
 	camera := matrix3(color.CameraToXYZ)
@@ -120,7 +125,7 @@ func renderColorMatrix(color ColorTransform) (matrix3, bool) {
 
 func encodeSRGB(value float64) uint16 {
 	value = min(1, max(0, value))
-	if value <= 0.0031308 {
+	if value <= srgbLinearThreshold {
 		value *= 12.92
 	} else {
 		value = 1.055*math.Pow(value, 1/2.4) - 0.055

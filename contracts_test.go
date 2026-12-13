@@ -25,7 +25,7 @@ func TestDefaultLimits(t *testing.T) {
 	}
 	changed := libraw.DefaultLimits()
 	changed.Pixels = 1
-	if libraw.DefaultLimits().Pixels != 100_000_000 {
+	if changed.Pixels != 1 || libraw.DefaultLimits().Pixels != 100_000_000 {
 		t.Fatal("defaults expose mutable shared state")
 	}
 	partial, err := (libraw.OpenOptions{Limits: libraw.Limits{Pixels: 5}}).Resolve()
@@ -47,9 +47,11 @@ func TestLimitsRejectNegativesAndContradictions(t *testing.T) {
 		})
 	}
 	for _, limits := range []libraw.Limits{
-		{Depth: 129}, {IFDs: 1},
+		{Depth: 129},
+		{IFDs: 1},
 		{WorkingBytes: 1},
-		{MetadataBytes: 2 << 30}, {PreviewBytes: 2 << 30},
+		{MetadataBytes: 2 << 30},
+		{PreviewBytes: 2 << 30},
 	} {
 		if _, err := (libraw.OpenOptions{Limits: limits}).Resolve(); !errors.Is(err, libraw.ErrInvalidOptions) {
 			t.Fatalf("contradictory limits %+v: %v", limits, err)
@@ -72,8 +74,10 @@ func TestErrorClassificationAndContext(t *testing.T) {
 		libraw.ErrCalibrationUnavailable, libraw.ErrInvalidOptions,
 	} {
 		for _, cause := range []error{io.ErrUnexpectedEOF, context.Canceled} {
-			err := &libraw.Error{Op: "test", Kind: sentinel, Cause: cause,
-				Offset: &offset, IFD: &ifd, Tag: &tag, Bit: &bit, Layout: "sample", Detail: "detail"}
+			err := &libraw.Error{
+				Op: "test", Kind: sentinel, Cause: cause,
+				Offset: &offset, IFD: &ifd, Tag: &tag, Bit: &bit, Layout: "sample", Detail: "detail",
+			}
 			var typed *libraw.Error
 			if !errors.Is(err, sentinel) || !errors.Is(err, cause) || !errors.As(err, &typed) {
 				t.Fatalf("error does not preserve classification/cause: %v", err)
@@ -95,9 +99,11 @@ func TestErrorClassificationAndContext(t *testing.T) {
 }
 
 func TestMetadataOwnershipAndPresence(t *testing.T) {
-	original := libraw.Metadata{Make: "Original  ", Diagnostics: []libraw.Diagnostic{{Code: "notice", Message: "original"}},
+	original := libraw.Metadata{
+		Make: "Original  ", Diagnostics: []libraw.Diagnostic{{Code: "notice", Message: "original"}},
 		Geometry: libraw.Geometry{ActiveArea: libraw.Value[image.Rectangle]{
-			Value: image.Rect(1, 2, 5, 6), Origin: libraw.OriginFile, Source: "tag"}},
+			Value: image.Rect(1, 2, 5, 6), Origin: libraw.OriginFile, Source: "tag",
+		}},
 	}
 	clone := original.Clone()
 	clone.Diagnostics[0].Message = "changed"

@@ -65,11 +65,16 @@ func testReferenceRawSamples(t *testing.T, layout string, expectedSamples int) {
 			if !exists || oracle.InputSHA256 != fixture.SHA256 || !fixture.Capabilities.ProductionDecode {
 				t.Fatal("fixture manifest/index/capability disagreement")
 			}
+			//nolint:gosec // integration test opens verified local fixture ORF
 			input, err := os.Open(filepath.Join(dir, fixture.ID+".orf"))
 			if err != nil {
 				t.Fatalf("required fixture missing; run reference fetch: %v", err)
 			}
-			defer input.Close()
+			t.Cleanup(func() {
+				if err := input.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			info, err := input.Stat()
 			if err != nil {
 				t.Fatal(err)
@@ -112,11 +117,16 @@ func testReferenceRawSamples(t *testing.T, layout string, expectedSamples int) {
 				t.Fatal("raw geometry/calibration/metadata differs from pinned expectations")
 			}
 			path := filepath.Join("testdata/reference", fixture.ID+".u16le.gz")
+			//nolint:gosec // integration test opens committed golden reference archive
 			golden, err := os.Open(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer golden.Close()
+			t.Cleanup(func() {
+				if err := golden.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			artifact, exists := oracle.Artifacts[fixture.ID+".u16le.gz"]
 			goldenInfo, err := golden.Stat()
 			if !exists || err != nil || goldenInfo.Size() != artifact.Bytes {
@@ -127,7 +137,11 @@ func testReferenceRawSamples(t *testing.T, layout string, expectedSamples int) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer stream.Close()
+			t.Cleanup(func() {
+				if err := stream.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			row := make([]byte, raw.Width*2)
 			decodedRow := make([]byte, len(row))
 			expectedHash, actualHash := sha256.New(), sha256.New()
@@ -147,7 +161,7 @@ func testReferenceRawSamples(t *testing.T, layout string, expectedSamples int) {
 			}
 			// Reading to EOF verifies the gzip trailer, not only its sample bytes.
 			var extra [1]byte
-			if n, err := stream.Read(extra[:]); n != 0 || err != io.EOF {
+			if n, err := stream.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
 				t.Fatalf("golden trailing data/checksum: n=%d err=%v", n, err)
 			}
 			if comparison.mismatches != 0 || comparison.maxError != 0 {
@@ -215,11 +229,16 @@ func benchmarkReferenceOperation(b *testing.B, operation string) {
 	}
 	for _, fixture := range manifest.Fixtures {
 		b.Run(fixture.ID, func(b *testing.B) {
+			//nolint:gosec // benchmark opens verified local fixture ORF
 			input, err := os.Open(filepath.Join(dir, fixture.ID+".orf"))
 			if err != nil {
 				b.Fatal(err)
 			}
-			defer input.Close()
+			b.Cleanup(func() {
+				if err := input.Close(); err != nil {
+					b.Error(err)
+				}
+			})
 			info, err := input.Stat()
 			if err != nil {
 				b.Fatal(err)
@@ -233,7 +252,11 @@ func benchmarkReferenceOperation(b *testing.B, operation string) {
 				b.Fatal(err)
 			}
 			b.Logf("input_sha256=%s dimensions=%dx%d", fixture.SHA256, file.plan.width, file.plan.height)
-			defer file.Close()
+			b.Cleanup(func() {
+				if err := file.Close(); err != nil {
+					b.Error(err)
+				}
+			})
 			var raw *RawImage
 			pixels := file.plan.width * file.plan.height
 			if operation == "render" {
@@ -242,13 +265,19 @@ func benchmarkReferenceOperation(b *testing.B, operation string) {
 					b.Fatal(err)
 				}
 				pixels = raw.ActiveArea.Dx() * raw.ActiveArea.Dy()
-				defer raw.Close()
+				b.Cleanup(func() {
+					if err := raw.Close(); err != nil {
+						b.Error(err)
+					}
+				})
 				b.Logf("render_crop=%v exif_orientation=%d", raw.ActiveArea, raw.Orientation)
 			}
 			b.ReportAllocs()
-			if operation == "decode" {
+			switch operation {
+			case "decode":
+				//nolint:gosec // validated outputBytes fits in int64
 				b.SetBytes(int64(file.plan.outputBytes))
-			} else if operation == "render" {
+			case "render":
 				b.SetBytes(int64(pixels) * 8)
 			}
 			b.ResetTimer()
@@ -259,19 +288,25 @@ func benchmarkReferenceOperation(b *testing.B, operation string) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					result.Close()
+					if err := result.Close(); err != nil {
+						b.Fatal(err)
+					}
 				case "render":
 					result, err := Render(context.Background(), raw, RenderOptions{AllowEstimatedWhite: true})
 					if err != nil {
 						b.Fatal(err)
 					}
-					result.Close()
+					if err := result.Close(); err != nil {
+						b.Fatal(err)
+					}
 				case "open":
 					result, err := Open(context.Background(), input, info.Size(), OpenOptions{})
 					if err != nil {
 						b.Fatal(err)
 					}
-					result.Close()
+					if err := result.Close(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			}
 			if operation != "open" {

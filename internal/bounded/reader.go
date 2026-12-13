@@ -12,16 +12,20 @@ import (
 	"github.com/otuschhoff/libraw-go/internal/fault"
 )
 
+const opRead = "read"
+
+// Add returns a+b or an overflow error.
 func Add(a, b uint64) (uint64, error) {
 	if b > math.MaxUint64-a {
-		return 0, &fault.Error{Op: "add", Kind: fault.Corrupt, Detail: "unsigned addition overflow"}
+		return 0, &fault.Error{Op: "add", Kind: fault.ErrCorrupt, Detail: "unsigned addition overflow"}
 	}
 	return a + b, nil
 }
 
+// Mul returns a*b or an overflow error.
 func Mul(a, b uint64) (uint64, error) {
 	if a != 0 && b > math.MaxUint64/a {
-		return 0, &fault.Error{Op: "multiply", Kind: fault.Corrupt, Detail: "unsigned multiplication overflow"}
+		return 0, &fault.Error{Op: "multiply", Kind: fault.ErrCorrupt, Detail: "unsigned multiplication overflow"}
 	}
 	return a * b, nil
 }
@@ -29,7 +33,7 @@ func Mul(a, b uint64) (uint64, error) {
 // Int checks a byte or element count before using it as a Go allocation/index.
 func Int(n uint64) (int, error) {
 	if n > uint64(^uint(0)>>1) {
-		return 0, &fault.Error{Op: "index", Kind: fault.Limit, Detail: "count exceeds platform int"}
+		return 0, &fault.Error{Op: "index", Kind: fault.ErrLimit, Detail: "count exceeds platform int"}
 	}
 	return int(n), nil
 }
@@ -42,28 +46,38 @@ type Reader struct {
 	ctx   context.Context
 }
 
+// New validates input, declared size, and maxInput before constructing a Reader.
 func New(input io.ReaderAt, size, maxInput int64) (*Reader, error) {
 	if input == nil || nilValue(input) || size < 0 || maxInput <= 0 {
-		return nil, &fault.Error{Op: "input", Kind: fault.Options, Detail: "nil reader, negative size, or nonpositive input limit"}
+		return nil, &fault.Error{Op: "input", Kind: fault.ErrOptions, Detail: "nil reader, negative size, or nonpositive input limit"}
 	}
 	if size > maxInput {
-		return nil, &fault.Error{Op: "input", Kind: fault.Limit, Detail: "declared input exceeds size limit"}
+		return nil, &fault.Error{Op: "input", Kind: fault.ErrLimit, Detail: "declared input exceeds size limit"}
 	}
 	return &Reader{input: input, size: size, ctx: context.Background()}, nil
 }
 
 // WithContext borrows the same input but scopes cancellation to one operation.
 func (r *Reader) WithContext(ctx context.Context) *Reader {
-	copy := *r
-	copy.ctx = ctx
-	return &copy
+	clone := *r
+	clone.ctx = ctx
+	return &clone
 }
 
-func (r *Reader) Check() error             { return r.ctx.Err() }
+// Check returns a wrapped error if the reader's context has been canceled.
+func (r *Reader) Check() error {
+	if err := r.ctx.Err(); err != nil {
+		return &fault.Error{Op: opRead, Cause: err}
+	}
+	return nil
+}
+
+// Context returns the context scoped to this reader.
 func (r *Reader) Context() context.Context { return r.ctx }
 
 func nilValue(input io.ReaderAt) bool {
 	value := reflect.ValueOf(input)
+	//nolint:exhaustive // non-nilable kinds cannot hold a typed nil value
 	switch value.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
 		return value.IsNil()
@@ -72,19 +86,20 @@ func nilValue(input io.ReaderAt) bool {
 	}
 }
 
+// Size returns the validated input byte length.
 func (r *Reader) Size() int64 { return r.size }
 
 // Offset resolves a relative offset against an explicit base without overflow.
 func (r *Reader) Offset(base int64, relative uint64) (int64, error) {
 	if base < 0 {
-		return 0, &fault.Error{Op: "offset", Kind: fault.Corrupt, Detail: "negative offset base"}
+		return 0, &fault.Error{Op: "offset", Kind: fault.ErrCorrupt, Detail: "negative offset base"}
 	}
 	sum, err := Add(uint64(base), relative)
 	if err != nil {
 		return 0, err
 	}
 	if sum > math.MaxInt64 {
-		return 0, &fault.Error{Op: "offset", Kind: fault.Corrupt, Detail: "offset exceeds int64"}
+		return 0, &fault.Error{Op: "offset", Kind: fault.ErrCorrupt, Detail: "offset exceeds int64"}
 	}
 	offset := int64(sum)
 	if err := r.Extent(offset, 0); err != nil {
@@ -97,15 +112,17 @@ func (r *Reader) Offset(base int64, relative uint64) (int64, error) {
 func (r *Reader) Extent(offset int64, length uint64) error {
 	if offset < 0 {
 		position := offset
-		return &fault.Error{Op: "extent", Kind: fault.Corrupt, Offset: &position, Detail: "negative offset"}
+		return &fault.Error{Op: "extent", Kind: fault.ErrCorrupt, Offset: &position, Detail: "negative offset"}
 	}
+	//nolint:gosec // offset is validated in [0, r.size] before subtracting from r.size
 	if offset > r.size || length > uint64(r.size-offset) {
 		position := offset
-		return &fault.Error{Op: "extent", Kind: fault.Truncated, Offset: &position, Detail: "range exceeds declared input"}
+		return &fault.Error{Op: "extent", Kind: fault.ErrTruncated, Offset: &position, Detail: "range exceeds declared input"}
 	}
 	return nil
 }
 
+// ReadAt fills data from offset in bounded chunks while checking cancellation.
 func (r *Reader) ReadAt(data []byte, offset int64) error {
 	if err := r.Check(); err != nil {
 		return err
@@ -136,7 +153,10 @@ func (r *Reader) readChunk(data []byte, offset int64) error {
 	}
 	if n < 0 || n > len(data) {
 		position := offset
-		return &fault.Error{Op: "read", Kind: fault.Corrupt, Cause: err, Offset: &position, Detail: "ReaderAt returned invalid byte count"}
+		return &fault.Error{
+			Op: opRead, Kind: fault.ErrCorrupt, Cause: err, Offset: &position,
+			Detail: "ReaderAt returned invalid byte count",
+		}
 	}
 	// A full read with EOF is permitted by ReaderAt. Other failures remain real
 	// failures even if the implementation returned all requested bytes.
@@ -148,10 +168,10 @@ func (r *Reader) readChunk(data []byte, offset int64) error {
 			err = io.ErrUnexpectedEOF
 		}
 		position := offset
-		return &fault.Error{Op: "read", Kind: fault.Truncated, Cause: err, Offset: &position, Detail: "short ReaderAt read"}
+		return &fault.Error{Op: opRead, Kind: fault.ErrTruncated, Cause: err, Offset: &position, Detail: "short ReaderAt read"}
 	}
 	position := offset
-	return &fault.Error{Op: "read", Cause: err, Offset: &position}
+	return &fault.Error{Op: opRead, Cause: err, Offset: &position}
 }
 
 // Bytes validates the extent, platform int, and caller budget before allocation.
@@ -163,7 +183,7 @@ func (r *Reader) Bytes(offset int64, length, maxBytes uint64) ([]byte, error) {
 		return nil, err
 	}
 	if length > maxBytes {
-		return nil, &fault.Error{Op: "allocate", Kind: fault.Limit, Offset: &offset, Detail: "buffer exceeds byte budget"}
+		return nil, &fault.Error{Op: "allocate", Kind: fault.ErrLimit, Offset: &offset, Detail: "buffer exceeds byte budget"}
 	}
 	count, err := Int(length)
 	if err != nil {

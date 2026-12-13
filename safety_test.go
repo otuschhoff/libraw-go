@@ -16,22 +16,11 @@ import (
 	"github.com/otuschhoff/libraw-go/internal/bounded"
 )
 
-func rawContents(raw *RawImage) RawImage {
-	if raw == nil {
-		return RawImage{}
+func mustClose(t testing.TB, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Error(err)
 	}
-	copy := *raw
-	copy.account, copy.budget, copy.owner = nil, nil, nil
-	return copy
-}
-
-func previewContents(preview *Preview) Preview {
-	if preview == nil {
-		return Preview{}
-	}
-	copy := *preview
-	copy.account, copy.owner = nil, nil
-	return copy
 }
 
 func testBudget(t testing.TB, bytes int64) *Budget {
@@ -51,11 +40,11 @@ func budgetUsed(b *Budget) int64 {
 func TestSafetyCanceledAndExpired(t *testing.T) {
 	data, _, _ := withPreviews(t)
 	file := openTest(t, data, OpenOptions{})
-	defer file.Close()
+	defer mustClose(t, file)
 	raw := renderRaw(16, 16)
 	for _, expired := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
-		want := error(context.Canceled)
+		want := context.Canceled
 		if expired {
 			cancel()
 			ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -99,6 +88,7 @@ func TestSafetyCanceledAndExpired(t *testing.T) {
 		}
 		cancel()
 	}
+	//nolint:staticcheck // SA1012: explicitly verifies nil context is rejected
 	if f, err := Open(nil, bytes.NewReader(data), int64(len(data)), OpenOptions{}); f != nil || !errors.Is(err, ErrInvalidOptions) {
 		t.Fatal("nil context accepted", err)
 	}
@@ -146,7 +136,9 @@ func cancelDuring(t *testing.T, at int, operation func(context.Context) error, r
 	if !reserved() {
 		cancel()
 		resume()
-		<-done
+		if err := <-done; err != nil {
+			t.Logf("canceled operation returned: %v", err)
+		}
 		t.Fatal("checkpoint did not have live allocations")
 	}
 	start := time.Now()
@@ -174,7 +166,7 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		cancelDuring(t, 20, func(ctx context.Context) error {
 			file, err := Open(ctx, bytes.NewReader(data), int64(len(data)), OpenOptions{Budget: budget})
 			if file != nil {
-				file.Close()
+				mustClose(t, file)
 				return errors.New("partial File returned")
 			}
 			return err
@@ -183,7 +175,7 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 			t.Fatal("parse reservation leaked")
 		}
 		file := openTest(t, data, OpenOptions{Budget: budget})
-		file.Close()
+		mustClose(t, file)
 		if budgetUsed(budget) != 0 {
 			t.Fatal("successful Open/Close leaked")
 		}
@@ -199,12 +191,12 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			budget := testBudget(t, 4<<20)
 			file := openTest(t, data, OpenOptions{Budget: budget})
-			defer file.Close()
+			defer mustClose(t, file)
 			base := budgetUsed(budget)
 			cancelDuring(t, 20, func(ctx context.Context) error {
 				raw, err := file.DecodeRaw(ctx)
 				if raw != nil {
-					raw.Close()
+					mustClose(t, raw)
 					return errors.New("partial RAW returned")
 				}
 				return err
@@ -216,7 +208,7 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 			if err != nil {
 				t.Fatal("reuse after cancellation", err)
 			}
-			raw.Close()
+			mustClose(t, raw)
 			if budgetUsed(budget) != base {
 				t.Fatal("RAW close leaked")
 			}
@@ -226,12 +218,12 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		data, _, _ := withPreviews(t)
 		budget := testBudget(t, 1<<20)
 		file := openTest(t, data, OpenOptions{Budget: budget})
-		defer file.Close()
+		defer mustClose(t, file)
 		base := budgetUsed(budget)
 		cancelDuring(t, 6, func(ctx context.Context) error {
 			preview, err := file.Preview(ctx)
 			if preview != nil {
-				preview.Close()
+				mustClose(t, preview)
 				return errors.New("partial preview returned")
 			}
 			return err
@@ -243,7 +235,7 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		preview.Close()
+		mustClose(t, preview)
 	})
 	t.Run("render", func(t *testing.T) {
 		raw := renderRaw(1024, 1024)
@@ -251,7 +243,7 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		cancelDuring(t, 20, func(ctx context.Context) error {
 			out, err := Render(ctx, raw, RenderOptions{Budget: budget})
 			if out != nil {
-				out.Close()
+				mustClose(t, out)
 				return errors.New("partial rendered image returned")
 			}
 			return err
@@ -266,8 +258,8 @@ func TestSafetyCancellationDuringWork(t *testing.T) {
 		if budgetUsed(budget) != int64(len(out.Pix)) {
 			t.Fatal("scratch was not released")
 		}
-		out.Close()
-		out.Close()
+		mustClose(t, out)
+		mustClose(t, out)
 		if budgetUsed(budget) != 0 {
 			t.Fatal("render close leaked or double-released")
 		}
@@ -283,16 +275,17 @@ func TestSafetyBudgetsAndLifetimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	//nolint:gosec // small synthetic test outputBytes fits in int64
 	if budgetUsed(budget) != base+int64(file.plan.outputBytes)+int64(len(raw.Diagnostics))*64 {
 		t.Fatal("RAW retained output accounting mismatch")
 	}
-	file.Close()
-	file.Close()
+	mustClose(t, file)
+	mustClose(t, file)
 	if budgetUsed(budget) <= base {
 		t.Fatal("shared metadata released while RAW still holds it")
 	}
-	raw.Close()
-	raw.Close()
+	mustClose(t, raw)
+	mustClose(t, raw)
 	if budgetUsed(budget) != 0 {
 		t.Fatal("File/RAW lifecycle leaked")
 	}
@@ -327,12 +320,12 @@ func TestSafetySharedPipelineBudget(t *testing.T) {
 	data, _ := wordORF(128, 128, 128)
 	probe := openTest(t, data, OpenOptions{})
 	base := budgetUsed(probe.budget)
-	probe.Close()
+	mustClose(t, probe)
 	// Each RAW allocation fits, but the second live plane does not.
 	limit := base + 128*128*2 + 128*2 + 4096
 	budget := testBudget(t, limit)
 	file := openTest(t, data, OpenOptions{Budget: budget})
-	defer file.Close()
+	defer mustClose(t, file)
 	raw, err := file.DecodeRaw(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -340,22 +333,22 @@ func TestSafetySharedPipelineBudget(t *testing.T) {
 	if other, err := file.DecodeRaw(context.Background()); other != nil || !errors.Is(err, ErrLimitExceeded) {
 		t.Fatal("simultaneously live RAW planes not charged together", err)
 	}
-	raw.Close()
+	mustClose(t, raw)
 	raw, err = file.DecodeRaw(context.Background())
 	if err != nil {
 		t.Fatal("reservation not reusable", err)
 	}
-	raw.Close()
+	mustClose(t, raw)
 
 	// File-produced RAW inherits its budget when rendering.
 	pipelineBudget := testBudget(t, base+128*128*8+128*24)
 	pipeline := openTest(t, data, OpenOptions{Budget: pipelineBudget})
-	defer pipeline.Close()
+	defer mustClose(t, pipeline)
 	raw, err = pipeline.DecodeRaw(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
+	defer mustClose(t, raw)
 	raw.ActiveArea, raw.CFA, raw.Calibration, raw.Orientation = renderRaw(128, 128).ActiveArea, renderRaw(2, 2).CFA, renderRaw(2, 2).Calibration, OrientationTopLeft
 	if out, err := Render(context.Background(), raw, RenderOptions{}); out != nil || !errors.Is(err, ErrLimitExceeded) {
 		t.Fatal("RAW and render output not charged together", err)
@@ -371,14 +364,12 @@ func TestSafetyConcurrentBudget(t *testing.T) {
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			out, err := Render(context.Background(), raw, RenderOptions{Budget: budget})
 			results <- out
 			errs <- err
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -386,11 +377,12 @@ func TestSafetyConcurrentBudget(t *testing.T) {
 	close(errs)
 	successes, failures := 0, 0
 	for err := range errs {
-		if err == nil {
+		switch {
+		case err == nil:
 			successes++
-		} else if errors.Is(err, ErrLimitExceeded) {
+		case errors.Is(err, ErrLimitExceeded):
 			failures++
-		} else {
+		default:
 			t.Fatal(err)
 		}
 	}
@@ -398,7 +390,7 @@ func TestSafetyConcurrentBudget(t *testing.T) {
 		t.Fatalf("budget admitted %d operations, rejected %d", successes, failures)
 	}
 	for out := range results {
-		out.Close()
+		mustClose(t, out)
 	}
 	_, used, peak := budget.Stats()
 	if used != 0 || peak != required {
@@ -418,7 +410,7 @@ func TestSafetyErrorCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal("budget not reusable", err)
 	}
-	out.Close()
+	mustClose(t, out)
 	data := makeTestORF(false)
 	data[12], data[13] = 0, 0 // Unknown TIFF type fails after parser reservations.
 	if f, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)), OpenOptions{Budget: budget}); f != nil || err == nil || budgetUsed(budget) != 0 {
@@ -430,7 +422,7 @@ func TestSafetyErrorCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer mustClose(t, file)
 	base := budgetUsed(budget)
 	reader.err = io.ErrUnexpectedEOF
 	if raw, err := file.DecodeRaw(context.Background()); raw != nil || !errors.Is(err, io.ErrUnexpectedEOF) || budgetUsed(budget) != base {
@@ -441,7 +433,7 @@ func TestSafetyErrorCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal("decode budget not reusable after I/O error", err)
 	}
-	decoded.Close()
+	mustClose(t, decoded)
 	retained := budgetUsed(budget)
 	data, _, _ = withPreviews(t)
 	reader = &rawReader{input: bytes.NewReader(data)}
@@ -459,12 +451,12 @@ func TestSafetyErrorCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal("preview budget not reusable", err)
 	}
-	previewFile.Close()
+	mustClose(t, previewFile)
 	if budgetUsed(budget) <= base {
 		t.Fatal("preview prematurely released shared metadata")
 	}
-	preview.Close()
-	preview.Close()
+	mustClose(t, preview)
+	mustClose(t, preview)
 	if budgetUsed(budget) != retained {
 		t.Fatal("preview close leaked")
 	}
@@ -498,7 +490,7 @@ func TestSafetyBlockingReadLimitation(t *testing.T) {
 	go func() {
 		file, err := Open(ctx, reader, int64(len(data)), OpenOptions{Budget: budget})
 		if file != nil {
-			file.Close()
+			mustClose(t, file)
 		}
 		done <- err
 	}()
@@ -529,7 +521,7 @@ func TestSafetyBlockingReadLimitation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file.Close()
+	mustClose(t, file)
 }
 
 func TestSafetyRejectsBeforeLargeAllocation(t *testing.T) {
@@ -563,7 +555,7 @@ func TestSafetyDeadlineDuringParsing(t *testing.T) {
 		go func() {
 			file, err := Open(checkpoint, bytes.NewReader(data), int64(len(data)), OpenOptions{Budget: budget})
 			if file != nil {
-				file.Close()
+				mustClose(t, file)
 				done <- errors.New("expired parse returned a File")
 				return
 			}
@@ -590,17 +582,15 @@ func TestSafetyConcurrentOutputClose(t *testing.T) {
 	release := make(chan struct{})
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			raw, err := file.DecodeRaw(context.Background())
 			if err != nil {
 				t.Error(err)
 			}
 			results <- raw
 			<-release
-			raw.Close()
-		}()
+			mustClose(t, raw)
+		})
 	}
 	for range 4 {
 		if raw := <-results; raw == nil {
@@ -612,7 +602,7 @@ func TestSafetyConcurrentOutputClose(t *testing.T) {
 	// All File operations are finished. Independent output handles may close
 	// concurrently with File, releasing their shared metadata ownership.
 	close(release)
-	file.Close()
+	mustClose(t, file)
 	wg.Wait()
 	if budgetUsed(budget) != 0 {
 		t.Fatal("concurrent metadata/output ownership leaked")

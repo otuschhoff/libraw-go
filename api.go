@@ -30,10 +30,10 @@ type File struct {
 // Recognized but unsupported raw layouts may still supply metadata and previews.
 func Open(ctx context.Context, input io.ReaderAt, size int64, opts OpenOptions) (*File, error) {
 	if ctx == nil {
-		return nil, &Error{Op: "open", Kind: ErrInvalidOptions, Detail: "nil context"}
+		return nil, &Error{Op: opOpen, Kind: ErrInvalidOptions, Detail: detailNilContext}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, &Error{Op: "open", Cause: err}
+		return nil, &Error{Op: opOpen, Cause: err}
 	}
 	limits, err := opts.Resolve()
 	if err != nil {
@@ -48,12 +48,13 @@ func Open(ctx context.Context, input io.ReaderAt, size int64, opts OpenOptions) 
 		return nil, err
 	}
 	f, err := openORF(source.WithContext(ctx), limits, account)
-	if err == nil {
-		err = ctx.Err()
-	}
 	if err != nil {
 		account.Close()
-		return nil, &Error{Op: "open", Cause: err}
+		return nil, &Error{Op: opOpen, Cause: err}
+	}
+	if err := ctx.Err(); err != nil {
+		account.Close()
+		return nil, &Error{Op: opOpen, Cause: err}
 	}
 	f.source = source
 	f.budget = budget
@@ -94,16 +95,19 @@ func (f *File) Capabilities() Capabilities { return f.caps }
 // interrupt a blocked caller-supplied ReaderAt, but is checked between rows and
 // before success.
 func (f *File) DecodeRaw(ctx context.Context) (*RawImage, error) {
+	if f == nil || ctx == nil {
+		return nil, &Error{Op: opDecodeRaw, Kind: ErrInvalidOptions, Detail: "unopened File or nil context"}
+	}
 	if err := f.operation(ctx); err != nil {
 		return nil, err
 	}
 	switch f.plan.layout {
-	case "olympus-word16le-high12":
+	case layoutWord16LEHigh12:
 		return f.decodeWord(ctx)
-	case "olympus-legacy-predictive12":
+	case layoutLegacyPredictive12:
 		return f.decodeLegacy(ctx)
 	default:
-		return nil, &Error{Op: "decode raw", Kind: ErrUnsupported, Layout: f.plan.layout, Detail: f.caps.Raw.Reason}
+		return nil, &Error{Op: opDecodeRaw, Kind: ErrUnsupported, Layout: f.plan.layout, Detail: f.caps.Raw.Reason}
 	}
 }
 

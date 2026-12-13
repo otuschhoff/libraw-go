@@ -43,11 +43,16 @@ func TestReferenceRendering(t *testing.T) {
 	}
 	for _, fixture := range manifest.Fixtures {
 		t.Run(fixture.ID, func(t *testing.T) {
+			//nolint:gosec // integration test opens verified local fixture ORF
 			input, err := os.Open(filepath.Join(dir, fixture.ID+".orf"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer input.Close()
+			t.Cleanup(func() {
+				if err := input.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			info, err := input.Stat()
 			if err != nil {
 				t.Fatal(err)
@@ -281,6 +286,7 @@ func compareRenderedBaseline(t *testing.T, got *image.NRGBA64, baseline renderBa
 
 func checkMemoryReaderParity(t *testing.T, path string, disk *File, raw *RawImage, opts RenderOptions, rgb *image.NRGBA64) {
 	t.Helper()
+	//nolint:gosec // integration test reads verified local fixture ORF
 	input, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +324,24 @@ func checkMemoryReaderParity(t *testing.T, path string, disk *File, raw *RawImag
 	if memoryRaw.Pixels[0] == raw.Pixels[0] || memoryRGB.Pix[0] == rgb.Pix[0] || sha256.Sum256(input) != before {
 		t.Fatal("in-memory results alias each other or modify borrowed input")
 	}
+}
+
+func rawContents(raw *RawImage) RawImage {
+	if raw == nil {
+		return RawImage{}
+	}
+	clone := *raw
+	clone.account, clone.budget, clone.owner = nil, nil, nil
+	return clone
+}
+
+func previewContents(preview *Preview) Preview {
+	if preview == nil {
+		return Preview{}
+	}
+	clone := *preview
+	clone.account, clone.owner = nil, nil
+	return clone
 }
 
 func referenceRenderPixel(raw *RawImage, x, y int) [3]uint16 {

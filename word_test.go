@@ -27,19 +27,24 @@ func wordORF(width, height, rows int) ([]byte, []uint16) {
 		data = grown
 	}
 	for tag, value := range map[uint16]int{0x100: width, 0x101: height, 0x116: rows} {
+		//nolint:gosec // small synthetic test geometry fits in uint32
 		binary.LittleEndian.PutUint32(recordAt(data, 8, tag)[8:], uint32(value))
 	}
 	for tag, value := range map[uint16]int{0x0612: 0, 0x0613: 0, 0x0614: width, 0x0615: height} {
 		r := recordAt(data, 1800, tag)
 		if tag < 0x0614 {
+			//nolint:gosec // small synthetic test crop coordinate fits in uint16
 			binary.LittleEndian.PutUint16(r[8:], uint16(value))
 		} else {
+			//nolint:gosec // small synthetic test crop dimension fits in uint32
 			binary.LittleEndian.PutUint32(r[8:], uint32(value))
 		}
 	}
 	var offsets, counts []uint32
 	for y := 0; y < height; y += rows {
+		//nolint:gosec // small synthetic test strip offset fits in uint32
 		offsets = append(offsets, uint32(8192+y*width*2))
+		//nolint:gosec // small synthetic test strip count fits in uint32
 		counts = append(counts, uint32(min(rows, height-y)*width*2))
 	}
 	b := orfBuilder{data: data, free: 5500}
@@ -94,9 +99,7 @@ func TestWordOwnershipConcurrencyAndUnknownCrop(t *testing.T) {
 	first.Calibration.Black.Value[0][0] = 0
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 5 {
 				raw, err := file.DecodeRaw(context.Background())
 				if err != nil || !reflect.DeepEqual(raw.Pixels, want) ||
@@ -107,7 +110,7 @@ func TestWordOwnershipConcurrencyAndUnknownCrop(t *testing.T) {
 				raw.Pixels[0]++
 				raw.Diagnostics[0].Message = "private"
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	for tag := uint16(0x0612); tag <= 0x0615; tag++ {
@@ -139,6 +142,7 @@ func TestWordWorkingQuotaAndNoPayloadReadOnOpen(t *testing.T) {
 	}
 	needed := file.plan.outputBytes + file.plan.scratchBytes + uint64(len(file.metadata.Diagnostics))*64
 	for _, delta := range []int64{-1, 0, 1} {
+		//nolint:gosec // small synthetic test buffer size fits in int64
 		file.limits.WorkingBytes = int64(needed) + delta
 		reader.calls = 0
 		raw, err := file.DecodeRaw(context.Background())
@@ -171,7 +175,11 @@ func TestWordWorkingQuotaAndNoPayloadReadOnOpen(t *testing.T) {
 	}
 	largeNeeded := limited.plan.outputBytes + limited.plan.scratchBytes + uint64(len(limited.metadata.Diagnostics))*64
 	for _, delta := range []int64{-1, 0, 1} {
-		opts.Budget, _ = NewBudget(1 << 30)
+		opts.Budget, err = NewBudget(1 << 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		//nolint:gosec // small synthetic test buffer size fits in int64
 		opts.Limits.WorkingBytes = int64(largeNeeded) + delta
 		f := openTest(t, large, opts)
 		if f.Capabilities().Raw.Available != (delta >= 0) {
@@ -228,8 +236,7 @@ func TestWordIOFailureAndCancellation(t *testing.T) {
 			if raw != nil || !errors.Is(err, want) {
 				t.Fatalf("failure yielded image or lost cause: %+v, %v", raw, err)
 			}
-			var detail *Error
-			if !errors.As(err, &detail) {
+			if _, ok := errors.AsType[*Error](err); !ok {
 				t.Fatal("error lacks operation context")
 			}
 			if (mode == "deadline" && reader.calls != 0) || (mode == "cancel first" && reader.calls != 1) ||
@@ -239,6 +246,7 @@ func TestWordIOFailureAndCancellation(t *testing.T) {
 		})
 	}
 	file := openTest(t, data, OpenOptions{})
+	//nolint:staticcheck // SA1012: explicitly verifies nil context is rejected
 	if _, err := file.DecodeRaw(nil); !errors.Is(err, ErrInvalidOptions) {
 		t.Fatalf("nil decode context: %v", err)
 	}
@@ -372,8 +380,10 @@ func TestWordTruncatedPayloadAndStripArrays(t *testing.T) {
 			case "payload":
 				data = data[:len(data)-1]
 			case "offset array":
+				//nolint:gosec // synthetic test buffer length fits in uint32
 				binary.LittleEndian.PutUint32(recordAt(data, 8, 0x111)[8:], uint32(len(data)-1))
 			case "count array":
+				//nolint:gosec // synthetic test buffer length fits in uint32
 				binary.LittleEndian.PutUint32(recordAt(data, 8, 0x117)[8:], uint32(len(data)-1))
 			}
 			if file, err := Open(context.Background(), bytes.NewReader(data), int64(len(data)), OpenOptions{}); file != nil || !errors.Is(err, ErrTruncated) {
@@ -397,7 +407,9 @@ func BenchmarkDecodeWord(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		result.Close()
+		if err := result.Close(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

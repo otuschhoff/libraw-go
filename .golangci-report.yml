@@ -1,0 +1,131 @@
+# Advisory audit, not a replacement for the stock-binary checks.
+# Build .custom-gcl.yml first; see README.md for commands.
+version: "2"
+
+run:
+  timeout: 10m
+  allow-serial-runners: true
+  modules-download-mode: readonly
+  tests: true
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/otuschhoff/libraw-go
+
+linters:
+  default: none
+  enable:
+    - bidichk
+    - bodyclose
+    - cyclop
+    - dupl
+    - errcheck
+    - errorlint
+    - exhaustive
+    - forcetypeassert
+    - funlen
+    - gocognit
+    - goconst
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - interfacebloat
+    - lll
+    - makezero
+    - mnd
+    - modernize
+    - nestif
+    - nilaway
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - nolintlint
+    - perfsprint
+    - prealloc
+    - revive
+    - unconvert
+    - unparam
+    - unused
+    - usestdlibvars
+    - wrapcheck
+  settings:
+    cyclop:
+      max-complexity: 20
+    dupl:
+      threshold: 150
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    exhaustive:
+      check: [switch]
+      default-signifies-exhaustive: false
+    funlen:
+      lines: 100
+      statements: 60
+      ignore-comments: true
+    gocognit:
+      min-complexity: 25
+    goconst:
+      min-len: 4
+      min-occurrences: 3
+    govet:
+      enable-all: true
+      disable: [fieldalignment, shadow]
+    interfacebloat:
+      max: 5
+    lll:
+      line-length: 140
+      tab-width: 4
+    mnd:
+      # TIFF tags, codec bit arithmetic and matrix coefficients are reviewed
+      # in context; prioritize unexplained policy/limit comparisons.
+      checks: [condition, return]
+      ignored-numbers: ["2", "3", "4", "8", "16"]
+    nestif:
+      min-complexity: 5
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    wrapcheck:
+      # Internal parsers already return fault.Error, aliased by libraw.Error.
+      # Extra wrappers add noise without improving classification or location.
+      ignore-package-globs:
+        - github.com/otuschhoff/libraw-go/internal/*
+    custom:
+      nilaway:
+        type: module
+        description: Interprocedural nil-flow analysis for libraw-go.
+        original-url: https://github.com/uber-go/nilaway
+        settings:
+          include-pkgs: github.com/otuschhoff/libraw-go
+          pretty-print: "false"
+          group-error-messages: "false"
+          exclude-test-files: "false"
+  exclusions:
+    presets: []
+    rules:
+      # Repetitive fixture construction is intentional. Keep correctness,
+      # errcheck, gosec and NilAway enabled in tests.
+      - path: _test\.go$
+        linters:
+          - cyclop
+          - dupl
+          - exhaustive
+          - funlen
+          - gocognit
+          - goconst
+          - lll
+          - mnd
+          - nestif
+          - wrapcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

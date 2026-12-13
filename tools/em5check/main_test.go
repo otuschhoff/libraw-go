@@ -14,7 +14,10 @@ import (
 
 func TestExplicitOptInAndLimits(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"-root", "x"}, {"-reference", "x"}, {"-root", "x", "-reference", "x", "-workers", "0"},
+		nil,
+		{"-root", "x"},
+		{"-reference", "x"},
+		{"-root", "x", "-reference", "x", "-workers", "0"},
 		{"-root", "x", "-reference", "x", "-workers", "9"},
 		{"-root", "x", "-reference", "x", "-per-mode", "1"},
 	} {
@@ -32,7 +35,7 @@ func TestNoSilentEmptyOrMalformedCorpus(t *testing.T) {
 	if _, _, err := inventory(context.Background(), dir, 2); err == nil {
 		t.Fatal("empty corpus accepted")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bad.ORF"), []byte("not an ORF"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bad.ORF"), []byte("not an ORF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := inventory(context.Background(), dir, 2); err == nil {

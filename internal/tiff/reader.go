@@ -14,8 +14,10 @@ import (
 	"github.com/otuschhoff/libraw-go/internal/fault"
 )
 
+// Type identifies a classic TIFF field data type.
 type Type uint16
 
+// Classic TIFF field types.
 const (
 	Byte Type = 1 + iota
 	ASCII
@@ -32,6 +34,9 @@ const (
 	IFDType
 )
 
+const asciiByteLimit = 0x80
+
+// Size returns the byte width of one element of t.
 func (t Type) Size() (uint64, error) {
 	switch t {
 	case Byte, ASCII, SByte, Undefined:
@@ -43,7 +48,7 @@ func (t Type) Size() (uint64, error) {
 	case Rational, SRational, Double:
 		return 8, nil
 	default:
-		return 0, &fault.Error{Op: "TIFF type", Kind: fault.Unsupported, Detail: "unknown classic TIFF field type"}
+		return 0, &fault.Error{Op: "TIFF type", Kind: fault.ErrUnsupported, Detail: "unknown classic TIFF field type"}
 	}
 }
 
@@ -59,6 +64,7 @@ type Entry struct {
 	ctx    context.Context
 }
 
+// IFD holds the decoded entries and framing metadata of a single TIFF directory.
 type IFD struct {
 	Offset  int64
 	Base    int64
@@ -66,8 +72,9 @@ type IFD struct {
 	Next    uint32 // relative to Base; zero means no next IFD
 }
 
-// Reader's counters belong to one sequential parse operation. Sharing a Reader
-// between concurrent operations is not supported; create independent readers.
+// Reader parses classic TIFF directories for one sequential parse operation.
+// Sharing a Reader between concurrent operations is not supported; create
+// independent readers.
 type Reader struct {
 	source     *bounded.Reader
 	order      binary.ByteOrder
@@ -76,9 +83,10 @@ type Reader struct {
 	account    *bounded.Account
 }
 
+// SetAccount attaches a shared memory account to the reader.
 func (r *Reader) SetAccount(account *bounded.Account) { r.account = account }
 
-// AccountReserve/Release bound transient parser buffers outside the cumulative
+// AccountReserve bounds transient parser buffers outside the cumulative
 // metadata materialization quota.
 func (r *Reader) AccountReserve(bytes uint64) error {
 	if err := r.source.Check(); err != nil {
@@ -90,6 +98,7 @@ func (r *Reader) AccountReserve(bytes uint64) error {
 	return r.account.Reserve(bytes)
 }
 
+// AccountRelease refunds a transient parser buffer reservation.
 func (r *Reader) AccountRelease(bytes uint64) {
 	if r.account != nil {
 		r.account.Release(bytes)
@@ -101,7 +110,7 @@ func (r *Reader) AccountRelease(bytes uint64) {
 // an IFD is discarded. It includes a conservative entry-structure allowance.
 func New(source *bounded.Reader, order binary.ByteOrder, maxEntries, budget uint64) (*Reader, error) {
 	if source == nil || (order != binary.LittleEndian && order != binary.BigEndian) || maxEntries == 0 || budget == 0 {
-		return nil, &fault.Error{Op: "TIFF options", Kind: fault.Options, Detail: "missing source, byte order, or positive budgets"}
+		return nil, &fault.Error{Op: "TIFF options", Kind: fault.ErrOptions, Detail: "missing source, byte order, or positive budgets"}
 	}
 	return &Reader{source: source, order: order, maxEntries: maxEntries, remaining: &budget}, nil
 }
@@ -114,7 +123,7 @@ func (r *Reader) charge(bytes uint64) error {
 		return err
 	}
 	if bytes > *r.remaining {
-		return &fault.Error{Op: "TIFF metadata", Kind: fault.Limit, Detail: "aggregate metadata budget exceeded"}
+		return &fault.Error{Op: "TIFF metadata", Kind: fault.ErrLimit, Detail: "aggregate metadata budget exceeded"}
 	}
 	if r.account != nil {
 		if err := r.account.Reserve(bytes); err != nil {
@@ -128,16 +137,17 @@ func (r *Reader) charge(bytes uint64) error {
 // Reserve accounts for parser-owned metadata outside IFD entry storage.
 func (r *Reader) Reserve(bytes uint64) error { return r.charge(bytes) }
 
+// Remaining returns the unspent metadata materialization budget in bytes.
 func (r *Reader) Remaining() uint64 { return *r.remaining }
 
 // WithOrder shares the operation's aggregate budget across endian domains.
 func (r *Reader) WithOrder(order binary.ByteOrder) (*Reader, error) {
 	if order != binary.LittleEndian && order != binary.BigEndian {
-		return nil, &fault.Error{Op: "TIFF byte order", Kind: fault.Options}
+		return nil, &fault.Error{Op: "TIFF byte order", Kind: fault.ErrOptions}
 	}
-	copy := *r
-	copy.order = order
-	return &copy, nil
+	clone := *r
+	clone.order = order
+	return &clone, nil
 }
 
 // ReadIFD reads one classic directory. offset and base are absolute file byte
@@ -162,7 +172,7 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	}
 	count := uint64(r.order.Uint16(header[:]))
 	if count > r.maxEntries {
-		return nil, &fault.Error{Op: "TIFF IFD", Kind: fault.Limit, IFD: &offset, Detail: "entry count exceeds quota"}
+		return nil, &fault.Error{Op: "TIFF IFD", Kind: fault.ErrLimit, IFD: &offset, Detail: "entry count exceeds quota"}
 	}
 	tableBytes := count * 12 // count is a uint16, so these operations cannot overflow.
 	if withNext {
@@ -181,6 +191,7 @@ func (r *Reader) ReadDirectory(offset, base int64, withNext bool, selectTag func
 	if err != nil {
 		return nil, err
 	}
+	//nolint:gosec // count originates from a uint16 header field and fits in int on 32/64-bit platforms
 	entries := make([]Entry, int(count))
 	for i := range entries {
 		record := table[i*12 : (i+1)*12]
@@ -212,7 +223,7 @@ func (r *Reader) readEntry(tag uint16, typ Type, count uint32, inline []byte, in
 		return Entry{}, err
 	}
 	if count == 0 {
-		return Entry{}, &fault.Error{Op: "TIFF value", Kind: fault.Corrupt, Detail: "zero field count"}
+		return Entry{}, &fault.Error{Op: "TIFF value", Kind: fault.ErrCorrupt, Detail: "zero field count"}
 	}
 	if selected {
 		if err := r.charge(length); err != nil {
@@ -262,7 +273,17 @@ func (e Entry) element(index uint32) ([]byte, error) {
 
 func (e Entry) invalid(detail string) error {
 	tag, offset := e.Tag, e.Offset
-	return &fault.Error{Op: "TIFF access", Kind: fault.Corrupt, Tag: &tag, Offset: &offset, Detail: detail}
+	return &fault.Error{Op: "TIFF access", Kind: fault.ErrCorrupt, Tag: &tag, Offset: &offset, Detail: detail}
+}
+
+func (e Entry) checkContext() error {
+	if e.ctx == nil {
+		return nil
+	}
+	if err := e.ctx.Err(); err != nil {
+		return &fault.Error{Op: "TIFF text", Cause: err}
+	}
+	return nil
 }
 
 // Uint accesses unsigned integer and IFD-pointer types without conversions from
@@ -272,6 +293,7 @@ func (e Entry) Uint(index uint32) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	//nolint:exhaustive // non-unsigned types are intentionally rejected by default
 	switch e.Type {
 	case Byte:
 		return uint64(data[0]), nil
@@ -284,17 +306,22 @@ func (e Entry) Uint(index uint32) (uint64, error) {
 	}
 }
 
+// Int accesses signed integer types without converting from unsigned or float types.
 func (e Entry) Int(index uint32) (int64, error) {
 	data, err := e.element(index)
 	if err != nil {
 		return 0, err
 	}
+	//nolint:exhaustive // non-signed types are intentionally rejected by default
 	switch e.Type {
 	case SByte:
+		//nolint:gosec // TIFF SBYTE is a two's-complement bit reinterpretation
 		return int64(int8(data[0])), nil
 	case SShort:
+		//nolint:gosec // TIFF SSHORT is a two's-complement bit reinterpretation
 		return int64(int16(e.order.Uint16(data))), nil
 	case SLong:
+		//nolint:gosec // TIFF SLONG is a two's-complement bit reinterpretation
 		return int64(int32(e.order.Uint32(data))), nil
 	default:
 		return 0, e.invalid("not a signed integer field")
@@ -308,10 +335,12 @@ func (e Entry) Fraction(index uint32) (numerator, denominator int64, err error) 
 	if err != nil {
 		return 0, 0, err
 	}
+	//nolint:exhaustive // non-rational types are intentionally rejected by default
 	switch e.Type {
 	case Rational:
 		numerator, denominator = int64(e.order.Uint32(data)), int64(e.order.Uint32(data[4:]))
 	case SRational:
+		//nolint:gosec // TIFF SRATIONAL components are two's-complement signed 32-bit values
 		numerator, denominator = int64(int32(e.order.Uint32(data))), int64(int32(e.order.Uint32(data[4:])))
 	default:
 		return 0, 0, e.invalid("not a rational field")
@@ -336,6 +365,7 @@ func (e Entry) Real(index uint32) (float64, error) {
 		return 0, err
 	}
 	var value float64
+	//nolint:exhaustive // non-floating types are intentionally rejected by default
 	switch e.Type {
 	case Float:
 		value = float64(math.Float32frombits(e.order.Uint32(data)))
@@ -350,6 +380,36 @@ func (e Entry) Real(index uint32) (float64, error) {
 	return value, nil
 }
 
+func (e Entry) trimTrailingNULs() (int, error) {
+	end := len(e.Data)
+	if e.Data[end-1] != 0 {
+		return 0, e.invalid("ASCII field lacks NUL terminator")
+	}
+	for end > 0 && e.Data[end-1] == 0 {
+		if end&4095 == 0 {
+			if err := e.checkContext(); err != nil {
+				return 0, err
+			}
+		}
+		end--
+	}
+	return end, nil
+}
+
+func (e Entry) validateASCII(end int) error {
+	for i, value := range e.Data[:end] {
+		if i&4095 == 0 {
+			if err := e.checkContext(); err != nil {
+				return err
+			}
+		}
+		if value >= asciiByteLimit {
+			return e.invalid("non-ASCII text byte")
+		}
+	}
+	return nil
+}
+
 // Text requires a NUL-terminated ASCII field. It removes only trailing NULs,
 // preserving spaces and other original bytes for later metadata policy.
 func (e Entry) Text() (string, error) {
@@ -359,40 +419,21 @@ func (e Entry) Text() (string, error) {
 	if _, err := e.element(0); err != nil {
 		return "", err
 	}
-	end := len(e.Data)
-	if e.Data[end-1] != 0 {
-		return "", e.invalid("ASCII field lacks NUL terminator")
+	end, err := e.trimTrailingNULs()
+	if err != nil {
+		return "", err
 	}
-	for end > 0 && e.Data[end-1] == 0 {
-		if end&4095 == 0 && e.ctx != nil {
-			if err := e.ctx.Err(); err != nil {
-				return "", err
-			}
-		}
-		end--
+	if err := e.validateASCII(end); err != nil {
+		return "", err
 	}
-	for i, value := range e.Data[:end] {
-		if i&4095 == 0 && e.ctx != nil {
-			if err := e.ctx.Err(); err != nil {
-				return "", err
-			}
-		}
-		if value >= 128 {
-			return "", e.invalid("non-ASCII text byte")
-		}
+	if err := e.checkContext(); err != nil {
+		return "", err
 	}
 	var text strings.Builder
-	if e.ctx != nil {
-		if err := e.ctx.Err(); err != nil {
-			return "", err
-		}
-	}
 	text.Grow(end)
 	for start := 0; start < end; {
-		if e.ctx != nil {
-			if err := e.ctx.Err(); err != nil {
-				return "", err
-			}
+		if err := e.checkContext(); err != nil {
+			return "", err
 		}
 		next := min(start+(32<<10), end)
 		text.Write(e.Data[start:next])

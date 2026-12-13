@@ -29,11 +29,16 @@ func TestReferenceExports(t *testing.T) {
 		dir = filepath.Join("../..", dir)
 	}
 	inputPath := filepath.Join(dir, "olympus-e-410-1173.orf")
+	//nolint:gosec // integration test opens verified local fixture ORF
 	input, err := os.Open(inputPath)
 	if err != nil {
 		t.Fatal("required fixture missing; run reference fetch", err)
 	}
-	defer input.Close()
+	t.Cleanup(func() {
+		if err := input.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	info, err := input.Stat()
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +67,7 @@ func TestReferenceExports(t *testing.T) {
 			if code := run(context.Background(), []string{"-format", format, "-output", path, inputPath}, &stderr); code != 0 || stderr.Len() != 0 {
 				t.Fatalf("export failed: exit=%d, %s", code, &stderr)
 			}
+			//nolint:gosec // integration test reads output written inside t.TempDir()
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
